@@ -96,7 +96,10 @@ static int base_open(lua_State *L) {
 /*-------------------------------------------------------------------------*\
 * Initializes all library modules.
 \*-------------------------------------------------------------------------*/
-void luaL_pushmodule(lua_State* L, const char* modname, int sizehint)
+/* LuaJIT's lauxlib (lib_aux.c, linked as lua51.lib) already exports luaL_pushmodule,
+ * and both libraries end up in the same binaries: keep this Lua 5.1-era copy file-local
+ * so the linker doesn't see the symbol twice (LNK2005/LNK1169). */
+static void luasocket_pushmodule(lua_State* L, const char* modname, int sizehint)
 {
     luaL_findtable(L, LUA_REGISTRYINDEX, "_LOADED", 16);
     lua_getfield(L, -1, modname);
@@ -121,6 +124,6 @@ LUASOCKET_API int luaopen_socket_core(lua_State* L)
         lua_setfield(L, -2, "core");
         lua_setglobal(L, "socket");
     }
-    luaL_pushmodule(L, "socket.core", 0);
+    luasocket_pushmodule(L, "socket.core", 0);
     return 1;
 }
