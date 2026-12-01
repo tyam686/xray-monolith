@@ -464,7 +464,10 @@ void CRenderDevice::on_idle()
 		{
 			PROF_EVENT("Loading...", PROF_CAT(UI));
 			if (g_loading_events.front()())
+			{
 				g_loading_events.pop_front();
+				crash_report::load_step(); // the load watchdog (remote_console.cpp): a step of the load is done
+			}
 		}
 		PROF_EVENT("LoadDraw", PROF_CAT(UI));
 		pApp->LoadDraw();

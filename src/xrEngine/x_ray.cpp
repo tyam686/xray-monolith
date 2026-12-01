@@ -328,6 +328,45 @@ void execUserScript()
 	    Console->Execute("dump_cvar");
 }
 
+// engine_cfg_ver (xr_ioc_cmd.cpp): the version of the engine's defaults user.ltx carries. An install upgraded from
+// another engine keeps that engine's values; the migration moves them onto this engine's defaults once. Settings the
+// user changes later are kept: the version is only this far when the file is written
+extern int psEngineCfgVer;
+static constexpr int CURRENT_ENGINE_CFG_VER = 1;
+
+static void migrateCvar(LPCSTR name, LPCSTR value)
+{
+	if (!Console)
+		return;
+	auto it = Console->Commands.find(name);
+	if (it == Console->Commands.end())
+		return; // this engine doesn't have it (an older file's leftovers)
+	string256 cmd;
+	xr_sprintf(cmd, sizeof(cmd), "%s %s", name, value);
+	Console->Execute(cmd);
+}
+
+static void migrateUserConfig()
+{
+	if (!Console || psEngineCfgVer >= CURRENT_ENGINE_CFG_VER)
+		return; // this engine's own file (or newer)
+
+	const int oldVer = psEngineCfgVer;
+
+	if (psEngineCfgVer < 1)
+	{
+		// v1, the merged build's defaults: an install from the old neXt-Ray or an earlier Modded Exes keeps
+		// their scheduler and GC values, and their saved 0s turn the new pacing off
+		migrateCvar("lua_parallel_gc_paced", "1");
+		migrateCvar("alife_scheduled_budget_ms", "5");
+		migrateCvar("spawn_frame_budget_ms", "4");
+		migrateCvar("hang_watchdog", "60");
+		psEngineCfgVer = 1;
+	}
+
+	Msg("* [ConfigMigration] Migrated %s config v%d -> v%d", Console->ConfigFile, oldVer, psEngineCfgVer);
+}
+
 void slowdownthread(void*)
 {
 	PROF_EVENT(PROF_CAT(Debug));
@@ -596,6 +635,7 @@ void Startup()
 
 	InitSound1();
 	execUserScript();
+	migrateUserConfig();
 	InitSound2();
 
 #ifndef DEDICATED_SERVER
@@ -1800,6 +1840,7 @@ void CApplication::LoadStage()
 	VERIFY(ll_dwReference);
 	Msg("* phase time: %d ms", phase_timer.GetElapsed_ms());
 	phase_timer.Start();
+	crash_report::load_step(); // the load watchdog (remote_console.cpp): the load's next stage is in
 	//Msg("* phase cmem: %lld K", Memory.mem_usage() / 1024);
 
 	if (g_pGamePersistent->GameType() == 1 && !xr_strcmp(g_pGamePersistent->m_game_params.m_alife, "alife"))

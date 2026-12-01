@@ -19,6 +19,12 @@ XRCORE_API bool started();
 XRCORE_API void beat();
 XRCORE_API u32 beats();
 
+// The load watchdog's steps: a loading event done, a load stage, a shader or a pipeline made (crash_report.h).
+// Frames may go on drawing while a load advances nowhere (a worker stuck, a wait that never ends), so the beats
+// alone cannot see it: the steps tell the watchdog the load itself is moving.
+XRCORE_API void load_step();
+XRCORE_API u64 load_steps();
+
 // The function an address in the exe is in, from the .sym file ("module+0x..." for other modules or no name; false then)
 XRCORE_API bool function_name(u64 address, char* out, u32 size);
 

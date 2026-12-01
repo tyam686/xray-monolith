@@ -249,10 +249,13 @@ std::string wine_version()
 
 static std::atomic<bool> s_started{ false };
 static std::atomic<u32> s_beats{ 0 };
+static std::atomic<u64> s_load_steps{ 0 };
 
 bool started() { return s_started.load(); }
 void beat() { s_beats.fetch_add(1, std::memory_order_relaxed); }
 u32 beats() { return s_beats.load(std::memory_order_relaxed); }
+void load_step() { s_load_steps.fetch_add(1, std::memory_order_relaxed); }
+u64 load_steps() { return s_load_steps.load(std::memory_order_relaxed); }
 
 bool function_name(u64 address, char* out, u32 size)
 {

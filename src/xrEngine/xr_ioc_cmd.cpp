@@ -1176,6 +1176,12 @@ Fvector3 ssfx_wetness_multiplier = Fvector3().set(1.0f, 0.3f, 0.0f);
 
 BOOL dump_cvar_enable = TRUE;
 
+// engine_cfg_ver: the version of the engine's defaults the user's user.ltx carries. Upgrading from an older engine
+// (the old neXt-Ray, an earlier Modded Exes build) leaves older values behind; the migration (x_ray.cpp,
+// after user.ltx is executed) moves them to this engine's defaults once, without touching settings changed after it
+int psEngineCfgVer = 0;
+extern int g_hang_watchdog; // remote_console.cpp: hang_watchdog's seconds, 0 off
+
 void CCC_Register()
 {
         // General
@@ -1194,6 +1200,11 @@ void CCC_Register()
         CMD1(CCC_LoadCFG, "cfg_load");
         CMD1(CCC_DumpCVars, "dump_cvar");
         CMD4(CCC_Integer, "dump_cvar_enable", &dump_cvar_enable, 0, 1);
+        CMD4(CCC_Integer, "engine_cfg_ver", &psEngineCfgVer, 0, 10000);
+        // seconds without main-thread progress before a hung game reports every thread's stack and closes (60;
+        // three times that while a load is on; a load that makes no progress for four times that while its frames
+        // keep drawing is caught too; 0 off)
+        CMD4(CCC_Integer, "hang_watchdog", &g_hang_watchdog, 0, 600);
         CMD1(CCC_RenderDocCapture, "rdoc_capture");
         CMD1(CCC_RenderDocOpen, "rdoc_open");
         CMD1(CCC_RenderDocOverlay, "rdoc_overlay");

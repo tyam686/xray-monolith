@@ -848,21 +848,31 @@ public:
 
 	CCC_DemoRecord(LPCSTR N) : IConsole_Command(N)
 	{
+		bEmptyArgsHandled = true;
 	};
 
 	virtual void Execute(LPCSTR args)
 	{
-#ifndef	DEBUG
-		//if (GameID() != eGameIDSingle)
-		//{
-		//	Msg("For this game type Demo Record is disabled.");
-		//	return;
-		//};
-#endif
+		if (!g_pGameLevel)
+		{
+			Msg("! %s requires a loaded level.", cName);
+			return;
+		}
 		Console->Hide();
 
+		// Invoked without a name (freecam's usual way): stop the running one instead of stacking another
+		const bool hasArgs = (args && args[0] != 0);
+		if (!hasArgs && !pDemoRecords.empty())
+		{
+			for (auto pDemoRecord : pDemoRecords)
+				pDemoRecord->StopDemo();
+			pDemoRecords.clear();
+			return;
+		}
+
+		LPCSTR demoName = hasArgs ? args : "freecam";
 		LPSTR fn_;
-		STRCONCAT(fn_, args, ".xrdemo");
+		STRCONCAT(fn_, demoName, ".xrdemo");
 		string_path fn;
 		FS.update_path(fn, "$game_saves$", fn_);
 
@@ -2935,6 +2945,7 @@ void CCC_RegisterCommands()
 	camera_flight::register_commands();
 	lua_sampler::register_commands();
 	CMD1(CCC_DemoRecord, "demo_record");
+	CMD1(CCC_DemoRecord, "freecam"); // the demo recorder's fly camera under its everyday name; with no name again: off
 	CMD1(CCC_DemoRecordBlockedInput, "demo_record_blocked_input");
 	CMD1(CCC_DemoRecordStop, "demo_record_stop");
 	CMD1(CCC_DemoRecordReturnCtrlInputs, "demo_record_return_ctrl_inputs");

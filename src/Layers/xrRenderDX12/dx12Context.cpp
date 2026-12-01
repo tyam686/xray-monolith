@@ -735,6 +735,23 @@ struct Context::Impl : public Context::NativeRecorder
 		ID3D12PipelineState* pso = CreateGraphicsPipeline(device, k, gfx_root, shaders, layout, bs->m_desc, rs->m_desc, ds->m_desc);
 		shader_progress::stall_pipeline(create_time.GetElapsed_sec() * 1000.f);
 		shader_progress::compiled(); // first drawn with this combination: the driver compiles it now
+		shader_progress::step();      // the compile itself is progress: both watchdogs stay quiet through it
+		{
+			// The first run's storm, made visible: a modded SSS-sized shader set is pipeline-created at
+			// its first draws, minutes on an older driver. The count in the log every ~2 s keeps that
+			// from reading as a hang (and the pipelines land in the disk cache for the next runs).
+			static std::atomic<u64> s_last_report_ms{ 0 };
+			static std::atomic<u32> s_reported{ 0 };
+			const u64 now_ms = GetTickCount64();
+			if (now_ms - s_last_report_ms.load(std::memory_order_relaxed) >= 2000)
+			{
+				s_last_report_ms.store(now_ms, std::memory_order_relaxed);
+				const u32 made = s_reported.exchange(u32(dev->pipelines_created), std::memory_order_relaxed);
+				if (u32(dev->pipelines_created) > made)
+					Msg("* [D3D12] %u pipelines created so far (the first run compiles them at their first draws)",
+					    u32(dev->pipelines_created));
+			}
+		}
 		{
 			std::lock_guard<std::mutex> lock(dev->pipeline_lock);
 			auto ins = dev->graphics_pipelines.emplace(k, pso);

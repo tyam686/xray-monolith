@@ -277,9 +277,13 @@ namespace remote_console
 				CloseHandle(th);
 		}
 
-		void on_hang(u32 seconds)
+		void on_hang(u32 seconds, bool load_stall = false)
 		{
 			dump_threads();
+			if (load_stall)
+				xr_sprintf(s_hang_what, "The game's loading made no progress for %u s (the frames kept drawing: a load worker stuck or a wait that never ends)",
+					   seconds);
+			else
 			xr_sprintf(s_hang_what, "The game stopped responding: the main thread made no progress for %u s (hang_watchdog)",
 			           seconds);
 			s_hang_report[0] = 0;
@@ -289,7 +293,7 @@ namespace remote_console
 			else
 				reporter.detach();
 			char box[600];
-			xr_sprintf(box, "The game stopped responding for %u seconds and will close.%s%s", seconds,
+			xr_sprintf(box, "%s%s%s", s_hang_what,
 			           s_hang_report[0] ? "\n\nCrash report: " : "", s_hang_report);
 			if (!strstr(Core.Params, "-remote_console")) // a test session doesn't wait for a click
 				MessageBoxA(nullptr, box, "neXt-Ray", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
@@ -301,12 +305,15 @@ namespace remote_console
 			const bool tests = strstr(Core.Params, "-remote_console") != nullptr;
 			u32 last = 0;
 			ULONGLONG quiet_since = GetTickCount64(), prev = quiet_since;
+			u64 step_last = crash_report::load_steps();
+			ULONGLONG step_since = quiet_since;
 			bool dumped = false;
 			for (;;)
 			{
 				Sleep(1000);
 				const ULONGLONG now = GetTickCount64();
 				const u32 beat = crash_report::beats();
+				const u64 step = crash_report::load_steps();
 				// A jump of the clock: the system slept, or the process was stopped
 				const bool resumed = now - prev > 5000;
 				prev = now;
@@ -328,6 +335,18 @@ namespace remote_console
 					dump_threads();
 					dumped = true;
 				}
+				// The load stall: the frames go on (the loading screen draws) but the load itself steps
+				// nowhere -- a level-load worker stuck on a driver call, a wait that never ends. The
+				// beats stay quiet that way, so the steps are watched on their own: four times the
+				// hang timeout while a load is on
+				if (step != step_last)
+				{
+					step_last = step;
+					step_since = now;
+				}
+				else if (s_armed && s_loading && g_hang_watchdog > 0 && step != 0 &&
+					 now - step_since >= u64(g_hang_watchdog) * 1000 * 4)
+					on_hang(u32((now - step_since) / 1000), true);
 			}
 		}
 	}
@@ -337,6 +356,11 @@ namespace remote_console
 		s_main_thread = GetCurrentThreadId();
 		FS.update_path(s_hang_dir, "$logs$", "");
 		xrLogger::AddLogCallback(on_log);
+		// Armed here, not at the first frame: the boot before the main loop (the file system, the device, the
+		// shaders, the game's configs) is watched too -- a hang there used to sit on the loading screen
+		// forever, silently. The engine boots into a load (update() keeps the flag up to date from there).
+		s_armed = true;
+		s_loading = true;
 		std::thread(watchdog).detach();
 	}
 

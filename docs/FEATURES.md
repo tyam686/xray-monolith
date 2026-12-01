@@ -126,9 +126,21 @@ the shader ones.
 |---|---|
 | `perf_overlay` | performance overlay: `off`, `compact`, `graph`, `detailed` |
 | `perf_overlay_mods` | Lua time per MO2 mod |
-| `hang_watchdog` | 60: a frozen game writes a report and closes after that many seconds (0 off) |
+| `hang_watchdog` | 60: seconds without progress before a hung game writes every thread's stack and a crash report and closes (0 off). Armed from the engine's start (the boot's loading screen included), three times the timeout while a load is on, and a load whose frames keep drawing but that makes no progress for four times the timeout is caught too |
+| `engine_cfg_ver` | the version of the engine's defaults your `user.ltx` carries; upgrading from an older engine migrates it once automatically (`* [ConfigMigration]` in the log) |
+| `r4_optimize_legacy` | one-click: the legacy FPS traps off (the stock SSAO running under SSS's own, MSAA), the engine's pipeline wins on. SSS's own AO is untouched |
 | `flight_record`, `flight_play` | record and replay camera flights as benchmarks |
 | `stat_frame_pacing`, `stat_lua_sample`, `stat_cpu_passes`, `stat_gpu_passes`, `stat_tex_stream`, ... | profilers |
 | `mouse_filter` | 0: smooths uneven mouse input (macOS) |
 
-Crash reports go to `appdata\logs\crash_<date>.txt` and name the script and mod at fault.
+Crash reports go to `appdata\logs\crash_<date>.txt` and name the script and mod at fault. A hang writes `appdata\logs\hang_<date>.txt` with every thread's stack, so a frozen loading screen says exactly where it stopped.
+
+## No silent resolution cuts
+
+The engine does not lower the static resolution of an effect for performance: `r2_ssao_half_data` (the SSAO's depth data
+at half the screen's resolution) is removed -- the command stays registered for older `user.ltx` files but does
+nothing now, and the SSAO's data is always the screen's own resolution. The first run's shader and D3D12 pipeline
+compilation logs its count while it runs (`* [shaders]`, `* [D3D12]`), so compiling never reads as a hang. The
+resolution divisors of Screen Space Shaders' AO/IL/SSR and its rain refraction buffer are the mod's own settings
+(their values come from SSS's in-game settings), and the bloom and HDR10 pyramids are how those effects work, so
+both are left as the mods expect them.

@@ -389,7 +389,10 @@ void CRender::create()
 
 	o.ssao_blur_on = ps_r2_ls_flags_ext.test(R2FLAGEXT_SSAO_BLUR) && (ps_r_ssao != 0);
 	o.ssao_opt_data = ps_r2_ls_flags_ext.test(R2FLAGEXT_SSAO_OPT_DATA) && (ps_r_ssao != 0);
-	o.ssao_half_data = ps_r2_ls_flags_ext.test(R2FLAGEXT_SSAO_HALF_DATA) && o.ssao_opt_data && (ps_r_ssao != 0);
+	// r2_ssao_half_data removed: the SSAO's data is no longer rendered at half the screen's resolution -- the
+	// static resolution of an effect is not lowered for performance in this build. The console command stays
+	// registered for the older user.ltx files, where it now does nothing
+	o.ssao_half_data = false;
 	o.ssao_hdao = ps_r2_ls_flags_ext.test(R2FLAGEXT_SSAO_HDAO) && (ps_r_ssao != 0);
 	o.ssao_hbao = !o.ssao_hdao && ps_r2_ls_flags_ext.test(R2FLAGEXT_SSAO_HBAO) && (ps_r_ssao != 0);
 
@@ -2739,6 +2742,24 @@ HRESULT CRender::shader_compile(
 		if (SUCCEEDED(_result))
 		{
 			shader_progress::compiled();
+			shader_progress::step(); // the compile itself is progress: both watchdogs stay quiet through it
+			{
+				// The first run's compile storm, made visible: a modded SSS-sized set compiles at its
+				// first uses, minutes in the worst case. The count in the log every ~2 s keeps that
+				// from reading as a hang (the compiled shaders land in the cache for the next runs).
+				static std::atomic<u64> s_last_report_ms{ 0 };
+				static std::atomic<u32> s_reported{ 0 };
+				static std::atomic<u32> s_compiled_count{ 0 };
+				const u32 n = 1 + s_compiled_count.fetch_add(1, std::memory_order_relaxed);
+				const u64 now_ms = GetTickCount64();
+				if (now_ms - s_last_report_ms.load(std::memory_order_relaxed) >= 2000)
+				{
+					s_last_report_ms.store(now_ms, std::memory_order_relaxed);
+					const u32 made = s_reported.exchange(n, std::memory_order_relaxed);
+					if (n > made)
+						Msg("* [shaders] %u compiled so far (the first run compiles each at its first use)", n);
+				}
+			}
 			IWriter* file = FS.w_open(file_name);
 
 			u32 const crc = crc32(pShaderBuf->GetBufferPointer(), pShaderBuf->GetBufferSize());

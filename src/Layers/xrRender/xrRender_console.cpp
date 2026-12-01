@@ -198,8 +198,12 @@ Flags32 ps_r2_ls_flags = {
 }; // r2-only
 
 Flags32 ps_r2_ls_flags_ext = {
-	/*R2FLAGEXT_SSAO_OPT_DATA |*/ R2FLAGEXT_SSAO_HALF_DATA
-	| R2FLAGEXT_ENABLE_TESSELLATION
+	/*R2FLAGEXT_SSAO_OPT_DATA |*/
+	// R2FLAGEXT_SSAO_HALF_DATA removed: the SSAO's depth data used to be rendered at half the screen's
+	// resolution when it was on (a static resolution cut of an effect for performance). The system is gone:
+	// the SSAO data is always the screen's own resolution; the console command stays registered for the older
+	// user.ltx files, where it now does nothing
+	R2FLAGEXT_ENABLE_TESSELLATION
 };
 
 
@@ -712,6 +716,38 @@ public:
 	CCC_ShaderStalls(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
 	virtual void Execute(LPCSTR) { shader_progress::stall_report(); }
 	virtual void Info(TInfo& I) { xr_strcpy(I, "shader compiles and D3D12 pipeline creations the main thread waited for, to the log"); }
+	virtual void Save(IWriter*) {}
+};
+
+// r4_optimize_legacy: the settings inherited from older engines and modpack guides that trap the frame rate, off in
+// one click: the stock SSAO (Screen Space Shaders ships its own, both on is the classic double AO), MSAA (the
+// upscaler needs it off, and a mid GPU pays multiples for it), and the engine's pipeline wins, on. A command, not a
+// cvar: it applies once and the settings stay user-tunable afterwards
+class CCC_OptimizeLegacy : public IConsole_Command
+{
+public:
+	CCC_OptimizeLegacy(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR)
+	{
+		// the visual traps: the stock SSAO runs on top of SSS's own AO when a modpack has both, and MSAA
+		// costs a multiple of the frame at the settings modpack guides leave it on
+		Console->Execute("r2_ssao st_opt_off");
+		Console->Execute("r3_msaa st_opt_off");
+		// the pipeline wins (the engine's own defaults; older user.ltx files carried their 0s over)
+		Console->Execute("r4_cbuffer_skip_unchanged 1");
+		Console->Execute("r4_post_pingpong 1");
+		Console->Execute("r4_sun_cascade_cache 2");
+		Console->Execute("r4_sun_caster_cull 1");
+		Console->Execute("r4_sun_parallel_cull 1");
+		Console->Execute("r4_hiz_cull 1");
+		Console->Execute("r4_tree_instancing 1");
+		Console->Execute("r4_light_smap_keep 1");
+		Console->Execute("r4_tex_stream 1");
+		Console->Execute("r4_shader_warmup 1");
+		Console->Execute("mt_calc_bones_parallel 1");
+		Msg("* [OptimizeLegacy] the redundant stock SSAO and MSAA off, the engine's pipeline wins on (SSS's own AO is untouched)");
+	}
+	virtual void Info(TInfo& I) { xr_strcpy(I, "one-click: the legacy FPS traps off (the stock SSAO under SSS's, MSAA), the pipeline wins on"); }
 	virtual void Save(IWriter*) {}
 };
 
@@ -2023,6 +2059,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r4_shader_warmup", &ps_r4_shader_warmup, 0, 1); // cached shaders created at the game start
 	CMD4(CCC_Integer, "r4_shader_progress", &ps_r4_shader_progress, 0, 1); // shader compilation progress window at the game start
 	CMD4(CCC_Integer, "r4_shader_patches", &ps_r4_shader_patches, 0, 0xFFF); // patch mod shader changes in use (bits), vid_restart
+	CMD1(CCC_OptimizeLegacy, "r4_optimize_legacy"); // one-click: the legacy FPS traps off, the pipeline wins on
 	CMD4(CCC_Integer, "r4_upscaler_jitter", &ps_r4_upscaler_jitter, 0, 2); // 1 on, 0 off, 2 off while aiming through 3DSS lenses drawn before the upscaler
 	CMD4(CCC_Integer, "r4_upscaler_scope_late", &ps_r4_upscaler_scope_late, 0, 1); // 3DSS lenses after the upscaler, vid_restart
 	CMD1(CCC_UpscaleFrames, "stat_upscale_frames"); // the next n frames' scope view and upscaler state to the log

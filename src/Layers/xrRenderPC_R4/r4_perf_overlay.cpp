@@ -517,6 +517,7 @@ namespace shader_progress
 	{
 		++s_done;
 		crash_report::beat(); // a long compile on the main thread is progress (the hang watchdog)
+		crash_report::load_step(); // a shader or a pipeline made: the load itself moves (the load watchdog)
 	}
 
 	void end(bool completed)
