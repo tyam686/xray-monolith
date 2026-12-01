@@ -1235,9 +1235,6 @@ static class nextray_upscale_jitter : public R_constant_setup
 
 // nextray_upscale_jitter_prev: xy the jitter of the frame before in render pixels (0 when it wasn't upscaled), for
 // shaders that read the previous frame's scene; zero without an upscaler
-	r_Constant("upscaler_params", &binder_upscaler_params);
-	r_Constant("upscaler_temporal_jitter", &binder_upscaler_temporal_jitter);
-	r_Constant("ssfx_upscaling", &binder_ssfx_upscaling_setup);
 static class nextray_upscale_jitter_prev : public R_constant_setup
 {
 	virtual void setup(R_constant* C)

@@ -1546,7 +1546,7 @@ bool CScriptStorage::object(LPCSTR identifier, int type)
 	VERIFY(lua_gettop(lua()) >= 1);
 	lua_pop(lua(), 1);
 	VERIFY(lua_gettop(lua()) == start - 1);
-	return (result);
+	return (false);
 }
 
 bool CScriptStorage::object(LPCSTR namespace_name, LPCSTR identifier, int type)

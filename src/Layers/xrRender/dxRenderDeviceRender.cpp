@@ -3,9 +3,9 @@
 
 #include "ResourceManager.h"
 #include "../../xrEngine/shader_bus.h"
+#include "../xrRenderDX10/dx10LowLatency.h"
 #if defined(USE_DX11)
 #include "../xrRenderDX10/dx10GpuTimeline.h"
-#include "../xrRenderDX10/dx10LowLatency.h"
 #endif
 
 // a shader bus texture lane's $user$bus_ alias and the texture it shows

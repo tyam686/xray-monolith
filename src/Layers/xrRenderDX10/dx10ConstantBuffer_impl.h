@@ -62,19 +62,6 @@ IC void dx10ConstantBuffer::set(R_constant* C, R_constant_load& L, const Fvector
 	else if (L.cls == RC_1x3)
 		count = 3;
 	Write(L.index, &A[0], count * sizeof(float));
-		count = 2;
-	else if (L.cls == RC_1x3)
-		count = 3;
-	VERIFY(RC_1x4 == L.cls || RC_1x3 == L.cls || RC_1x2 == L.cls || RC_1x1 == L.cls);
-
-	u32 count = 4;
-	if (L.cls == RC_1x1)
-		count = 1;
-	else if (L.cls == RC_1x2)
-		count = 2;
-	else if (L.cls == RC_1x3)
-		count = 3;
-	Write(L.index, &A[0], count * sizeof(float));
 }
 
 IC void dx10ConstantBuffer::set(R_constant* C, R_constant_load& L, float A)
