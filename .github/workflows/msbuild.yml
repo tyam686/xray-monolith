@@ -106,6 +106,17 @@ jobs:
       run: |
         if (Test-Path "src/3rd party/FidelityFX-FSR3/compile_shaders.ps1") { powershell -ExecutionPolicy Bypass -File "src/3rd party/FidelityFX-FSR3/compile_shaders.ps1" }
 
+    - name: Compile FSR frame generation shaders (DX12 exe)
+      # AMD's shader compiler (FidelityFX_SC.exe with DXC) from the FidelityFX SDK v1.1.4 binary store; the R5 (DX12)
+      # renderer builds only in the DX11-AVX configuration and its blob accessors include the generated_dx12 headers
+      if: matrix.buildconf == 'DX11-AVX'
+      run: |
+        $sdk = "$env:RUNNER_TEMP/ffx-sdk"
+        git -c advice.detachedHead=false clone -q --depth 1 --branch v1.1.4 --filter=blob:none --sparse https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git "$sdk"
+        git -C "$sdk" sparse-checkout set --no-cone /sdk/tools/binary_store/
+        if (!(Test-Path "$sdk/sdk/tools/binary_store/FidelityFX_SC.exe")) { throw "FidelityFX shader compiler fetch failed" }
+        powershell -ExecutionPolicy Bypass -File "src/3rd party/FidelityFX-FSR3/compile_shaders_dx12.ps1" -Compiler "$sdk/sdk/tools/binary_store/FidelityFX_SC.exe"
+
     - name: setup-msbuild
       uses: microsoft/setup-msbuild@v3
       with:
@@ -223,6 +234,17 @@ jobs:
     - name: Compile FSR shaders
       run: |
         if (Test-Path "src/3rd party/FidelityFX-FSR3/compile_shaders.ps1") { powershell -ExecutionPolicy Bypass -File "src/3rd party/FidelityFX-FSR3/compile_shaders.ps1" }
+
+    - name: Compile FSR frame generation shaders (DX12 exe)
+      # AMD's shader compiler (FidelityFX_SC.exe with DXC) from the FidelityFX SDK v1.1.4 binary store; the R5 (DX12)
+      # renderer builds only in the DX11-AVX configuration and its blob accessors include the generated_dx12 headers
+      if: matrix.buildconf == 'DX11-AVX'
+      run: |
+        $sdk = "$env:RUNNER_TEMP/ffx-sdk"
+        git -c advice.detachedHead=false clone -q --depth 1 --branch v1.1.4 --filter=blob:none --sparse https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK.git "$sdk"
+        git -C "$sdk" sparse-checkout set --no-cone /sdk/tools/binary_store/
+        if (!(Test-Path "$sdk/sdk/tools/binary_store/FidelityFX_SC.exe")) { throw "FidelityFX shader compiler fetch failed" }
+        powershell -ExecutionPolicy Bypass -File "src/3rd party/FidelityFX-FSR3/compile_shaders_dx12.ps1" -Compiler "$sdk/sdk/tools/binary_store/FidelityFX_SC.exe"
 
     - name: setup-msbuild
       uses: microsoft/setup-msbuild@v3
