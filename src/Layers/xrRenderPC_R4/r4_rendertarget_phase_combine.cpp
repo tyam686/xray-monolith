@@ -656,7 +656,15 @@ void CRenderTarget::phase_combine()
 
 	if(ps_r2_mask_control.x > 0 && !m_overlays_after_upscale)
 	{
+		{ PIX_EVENT(phase_gasmask_dudv); phase_gasmask_dudv(); }
+		if (ps_r2_drops_control.x > 0)
+			{ PIX_EVENT(phase_gasmask_drops); phase_gasmask_drops(); }
+	}
+
+	if (ps_r2_nightvision > 0 && !m_overlays_after_upscale)
+	{
 		{ PIX_EVENT(phase_nightvision); phase_nightvision(); }
+	}
 	//--DSR-- HeatVision_end
 
 	if (scope_fake_enabled && !m_overlays_after_upscale)
