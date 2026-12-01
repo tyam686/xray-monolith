@@ -1040,6 +1040,9 @@
     <ClCompile Include="device.cpp" />
     <ClCompile Include="remote_console.cpp" />
     <ClCompile Include="MonitorList.cpp" />
+    <ClCompile Include="GIFResource.cpp" />
+    <ClCompile Include="renderdoc_integration.cpp" />
+    <ClCompile Include="shader_bus.cpp" />
     <ClCompile Include="Device_create.cpp" />
     <ClCompile Include="Device_destroy.cpp" />
     <ClCompile Include="Device_Initialize.cpp" />
