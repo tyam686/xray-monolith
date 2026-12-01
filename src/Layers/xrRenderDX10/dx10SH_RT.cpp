@@ -6,6 +6,7 @@
 #include "../xrRender/dxRenderDeviceRender.h"
 
 #include "dx10TextureUtils.h"
+#include "dx10DebugName.h"
 
 CRT::CRT()
 {
@@ -34,6 +35,7 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount, bool u
 void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount)
 #endif
 {
+	PROF_EVENT("CRT::create", PROF_CAT(Rendering));
 	if (pSurface) return;
 
 	R_ASSERT(HW.pDevice && Name && Name[0] && w && h);
@@ -135,6 +137,10 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount)
 
 	CHK_DX(HW.pDevice->CreateTexture2D( &desc, NULL, &pSurface ));
 	HW.stats_manager.increment_stats_rtarget(pSurface);
+	dx10_set_debug_name(pSurface, Name);
+#ifdef USE_DX12
+	pSurface->m_debug_name = Name; // r__dx12_trace
+#endif
 	// OK
 #ifdef DEBUG
 	Msg			("* created RT(%s), %dx%d, format = %d samples = %d",Name,w,h, dx10FMT, SampleCount );

@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "gamepad.h"
 #include "MainMenu.h"
 #include "UI/UIDialogWnd.h"
 #include "ui/UIMessageBoxEx.h"
@@ -227,10 +228,12 @@ void CMainMenu::Activate(bool bActivate)
 			}
 			Device.seqRender.Remove(g_pGameLevel);
 			CCameraManager::ResetPP();
-		};
+		}
+        else
+            Console->Execute("stat_memory");
+
 		Device.seqRender.Add(this, 4); // 1-console 2-cursor 3-tutorial
 
-		Console->Execute("stat_memory");
 	}
 	else
 	{
@@ -453,6 +456,7 @@ void CMainMenu::OnRender()
 		RENDER_SCOPE(ui_main_menu);
 		CUI3dStatic::PrepareAtlas();
 		DoRenderDialogs();
+		gamepad_render_ui(true);
 	}
 	else if (CUIDialogWnd* modal = ModalOverStartDialog())
 	{
@@ -479,6 +483,7 @@ void CMainMenu::OnRenderPPUI_main()
 	if (OnRenderPPUI_query())
 	{
 		DoRenderDialogs(ModalOverStartDialog());
+		gamepad_render_ui(true);
 		UI().RenderFont();
 	}
 
@@ -618,7 +623,9 @@ void CMainMenu::CheckForErrorDlg()
 
 void CMainMenu::SwitchToMultiplayerMenu()
 {
-	m_startDialog->Dispatch(2, 1);
+	// Anomaly's start dialog has no multiplayer menu (CoP's): MCM's main menu takes Dispatch(2) for it and calls a
+	// method the engine doesn't have, a crash after a failed multiplayer start; the main menu stays as it is
+	Msg("* main menu: no multiplayer menu to switch to");
 };
 
 void CMainMenu::DestroyInternal(bool bForce)

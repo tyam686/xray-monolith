@@ -13,6 +13,7 @@
 #pragma warning(default:4995)
 #include "../xrRender/HW.h"
 #include "../../xrEngine/XR_IOConsole.h"
+#include "../../xrEngine/renderdoc_integration.h"
 #include "../../Include/xrAPI/xrAPI.h"
 #include "../xrRender/xrRender_console.h"
 
@@ -40,8 +41,6 @@ CHW HW;
 IDirect3DStateBlock9*	dwDebugSB = 0;
 #endif
 */
-
-LPCSTR dxgiOld = "--dxgi-old";
 
 CHW::CHW() :
     //	hD3D(NULL),
@@ -300,6 +299,15 @@ void CHW::DestroyD3D()
 }
 
 extern u32 g_screenmode;
+#if defined(USE_DX11)
+extern int ps_r4_swap_wait;     // r4_frame_pacing.cpp
+#ifdef USE_DX12
+extern int ps_r__dx12_threaded; // xrRender_console.cpp
+extern int ps_r__dx12_gpu_pacing; // xrRender_console.cpp
+#include "../xrRenderPC_R4/r4_framegen.h"
+#endif
+extern int ps_r4_frame_latency;
+#endif
 
 void CHW::CreateDevice(HWND hwnd, bool move_window)
 {
@@ -436,7 +444,7 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
 
     if ((D3DFMT_UNKNOWN==fTarget) || (D3DFMT_UNKNOWN==fTarget))	{
 		Msg					("Failed to initialize graphics hardware.\nPlease try to restart the game.");
-		FlushLog			();
+		xrLogger::FlushLog();
 		MessageBox			(NULL,"Failed to initialize graphics hardware.\nPlease try to restart the game.","Error!",MB_OK|MB_ICONERROR);
 		TerminateProcess	(GetCurrentProcess(),0);
     }
@@ -471,7 +479,7 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
 
 #if defined(USE_DX11)
     sd.AlphaMode   = DXGI_ALPHA_MODE_IGNORE;
-    sd.Format      = ps_r4_hdr10_on ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.Format      = SwapChainFormat();
 #elif defined(USE_DX10)
     sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 #endif
@@ -530,23 +538,46 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
 
     //	Additional set up
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.Flags       = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
-
 #if defined(USE_DX11)
-    if (m_SupportsVRR) {
-        sd.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
-    }
+    // The frame latency waitable object exists on windowed swap chains only (DXGI refuses it for exclusive fullscreen)
+    m_FrameLatencyWaitable = ps_r4_swap_wait && bWindowed;
+    sd.Flags = SwapChainFlags();
+#else
+    sd.Flags       = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
 #endif
 
     UINT createDeviceFlags = 0;
 #ifdef DEBUG
 	//createDeviceFlags |= D3Dxx_CREATE_DEVICE_DEBUG;
 #endif
-    HRESULT R;
+    HRESULT R = S_OK; // DX11: every creation failure is already R_CHK'd
     // Create the device
     //	DX10 don't need it?
 	//u32 GPU		= selectGPU();
-#ifdef USE_DX11
+#if defined(USE_DX12)
+    // D3D12 device and queue on the adapter of the window's monitor; the swap chain goes on the queue
+    pDevice = dx12::Device::Create(m_pAdapter, Core.ParamsData.test(ECoreParams::dxgi_dbg));
+    if (!pDevice)
+    {
+        Msg("Failed to initialize graphics hardware: D3D12 device creation failed (feature level 11_0 required)");
+        xrLogger::FlushLog();
+        MessageBox(NULL, "Failed to initialize Direct3D 12.\nPlease update the graphics driver or use the DX11 executable.", "Error!",
+            MB_OK | MB_ICONERROR);
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+    pDevice->GetImmediateContext(&pContext);
+    FeatureLevel = D3D_FEATURE_LEVEL_11_0;
+    CreateSwapChain();
+    pAnnotation = pContext;
+    pContext->SetThreaded(ps_r__dx12_threaded != 0);
+    {
+        // Pipelines of earlier runs created again in the background; the new ones added
+        string_path cache;
+        FS.update_path(cache, "$app_data_root$", "shaders_cache\\dx12_pipelines.bin");
+        pDevice->StartPipelineCache(cache);
+    }
+    R = S_OK;
+#elif defined(USE_DX11)
     D3D_FEATURE_LEVEL pFeatureLevels[] = {
         // D3D_FEATURE_LEVEL_11_1,
         D3D_FEATURE_LEVEL_11_0,
@@ -555,7 +586,7 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     };
 
     UINT create_device_flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    if (strstr(Core.Params, "--dxgi-dbg")) {
+    if (Core.ParamsData.test(ECoreParams::dxgi_dbg)) {
         // enables d3d11 debug layer validation and output
         // viewable in VS debugger `Output > Debug` view or using a tool like Sysinternals DebugView
         create_device_flags |= D3D11_CREATE_DEVICE_DEBUG;
@@ -583,34 +614,11 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     _RELEASE(context);
 
     // create swapchain
-    R_CHK(m_pFactory->CreateSwapChainForHwnd(pDevice, m_hWnd, &sd, &sd_fullscreen, NULL, &m_pSwapChain));
-
-    // setup colorspace
-    // HDR10 (U10 output) -> DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
-    // SDR   (U8 output)  -> DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
-    // TODO: SDR 10-bit?
-    IDXGISwapChain3* swapchain3;
-    R_CHK(m_pSwapChain->QueryInterface(&swapchain3));
-
-    if (ps_r4_hdr10_on) {
-        UINT color_space_supported = 0;
-        R_CHK(swapchain3->CheckColorSpaceSupport(
-            DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
-            &color_space_supported));
-
-        if (color_space_supported & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) {
-            R_CHK(swapchain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020));
-        } else {
-            Log("HDR10 color space unsupported, failed to enable HDR10 output");
-            R_CHK(swapchain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709));
-        }
-    } else {
-        R_CHK(swapchain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709));
-    }
-
-    _RELEASE(swapchain3);
+    CreateSwapChain();
 
     R_CHK(pContext->QueryInterface(__uuidof(ID3DUserDefinedAnnotation), (void**)&pAnnotation));
+
+    renderdoc_set_active_window(pDevice, m_hWnd);
 
 #else
 	R = D3DX10CreateDeviceAndSwapChain(m_pAdapter,
@@ -649,7 +657,7 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
             "Please try to restart the game.\n"
 		    "CreateDevice returned 0x%08x", R
 		);
-        FlushLog();
+        xrLogger::FlushLog();
 		MessageBox(NULL, "Failed to initialize graphics hardware.\nPlease try to restart the game.", "Error!",
             MB_OK | MB_ICONERROR);
         TerminateProcess(GetCurrentProcess(), 0);
@@ -686,8 +694,8 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     // probably the sequence ResizeTarget, ResizeBuffers, and UpdateViews is important
     
     // u32	memory									= pDevice->GetAvailableTextureMem	();
-    if (strstr(Core.Params, dxgiOld)) {
-        Msg("* %s enabled", dxgiOld);
+    if (Core.ParamsData.test(ECoreParams::dxgi_old)) {
+        Msg("* %s enabled", "dxgi-old");
         UpdateViews();
         size_t memory = Desc.DedicatedVideoMemory;
         Msg("*     Texture memory: %d M", memory / (1024 * 1024));
@@ -710,8 +718,164 @@ void CHW::CreateDevice(HWND hwnd, bool move_window)
     // #endif
 }
 
+#if defined(USE_DX11)
+DXGI_FORMAT CHW::SwapChainFormat() const
+{
+#if defined(USE_DX12)
+    if (ps_r4_hdr_output && !ps_r4_hdr10_on)
+        return DXGI_FORMAT_R10G10B10A2_UNORM;
+#endif
+    return ps_r4_hdr10_on ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+}
+
+UINT CHW::SwapChainFlags() const
+{
+    UINT flags = 0;
+    if (m_FrameLatencyWaitable)
+        flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT; // windowed only, no display mode switches
+    else
+        flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+    if (m_SupportsVRR)
+        flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    return flags;
+}
+
+void CHW::CreateSwapChain()
+{
+#if defined(USE_DX12)
+    // FSR frame generation (r4_framegen): AMD's frame interpolation swap chain in place of DXGI's
+    if (!framegen::create_swap_chain(m_pFactory, pDevice->Queue(), m_hWnd, &m_ChainDesc, &m_ChainDescFullscreen, &m_pSwapChain))
+        R_CHK(m_pFactory->CreateSwapChainForHwnd(pDevice->Queue(), m_hWnd, &m_ChainDesc, &m_ChainDescFullscreen, NULL, &m_pSwapChain));
+#else
+    R_CHK(m_pFactory->CreateSwapChainForHwnd(pDevice, m_hWnd, &m_ChainDesc, &m_ChainDescFullscreen, NULL, &m_pSwapChain));
+#endif
+
+
+    // setup colorspace
+    // HDR10 (U10 output) -> DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+    // SDR   (U8 output)  -> DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+    // TODO: SDR 10-bit?
+    IDXGISwapChain3* swapchain3;
+    R_CHK(m_pSwapChain->QueryInterface(&swapchain3));
+
+#if defined(USE_DX12)
+    // HDR output: the device converts the SDR frame at Present (dx12::Device::SetHdrOutput), on an HDR10 display only
+    bool hdr_output = false;
+    if (ps_r4_hdr_output && !ps_r4_hdr10_on) {
+        UINT color_space_supported = 0;
+        if (SUCCEEDED(swapchain3->CheckColorSpaceSupport(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, &color_space_supported)) &&
+            (color_space_supported & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) &&
+            SUCCEEDED(swapchain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)))
+            hdr_output = true;
+        else
+            Log("! HDR output: the display takes no HDR10 (HDR off in the system or no HDR display), SDR");
+    }
+    pDevice->SetHdrOutput(hdr_output);
+    if (!hdr_output) // the color space set above
+#endif
+    if (ps_r4_hdr10_on) {
+        UINT color_space_supported = 0;
+        R_CHK(swapchain3->CheckColorSpaceSupport(
+            DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+            &color_space_supported));
+
+        if (color_space_supported & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) {
+            R_CHK(swapchain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020));
+        } else {
+            Log("HDR10 color space unsupported, failed to enable HDR10 output");
+            R_CHK(swapchain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709));
+        }
+    } else {
+        R_CHK(swapchain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709));
+    }
+
+    _RELEASE(swapchain3);
+
+    SetupFrameLatency();
+}
+
+void CHW::DestroySwapChain()
+{
+#if defined(USE_DX12)
+    framegen::shutdown();
+    if (pDevice)
+        pDevice->ReleaseBackBuffers();
+#endif
+    if (m_hFrameLatency)
+    {
+        CloseHandle(m_hFrameLatency);
+        m_hFrameLatency = nullptr;
+    }
+    _SHOW_REF("refCount:m_pSwapChain", m_pSwapChain);
+    _RELEASE(m_pSwapChain);
+#if defined(USE_DX12)
+    framegen::release(); // XeSS frame generation: its context and the native swap chain, once nothing holds its proxy
+#endif
+}
+
+void CHW::SetupFrameLatency()
+{
+    if (m_hFrameLatency)
+    {
+        CloseHandle(m_hFrameLatency);
+        m_hFrameLatency = nullptr;
+    }
+    const UINT latency = UINT(clampr(ps_r4_frame_latency, 1, 3));
+    if (m_FrameLatencyWaitable)
+    {
+        IDXGISwapChain2* swapchain2 = nullptr;
+        if (SUCCEEDED(m_pSwapChain->QueryInterface(__uuidof(IDXGISwapChain2), (void**)&swapchain2)) && swapchain2)
+        {
+            swapchain2->SetMaximumFrameLatency(latency);
+            m_hFrameLatency = swapchain2->GetFrameLatencyWaitableObject();
+            _RELEASE(swapchain2);
+        }
+        // The object is a semaphore with one slot per frame of latency, taken by a wait before each frame's Present
+        // (the first one included) and given back when that frame leaves the display queue
+        m_FrameWaitOwed = m_hFrameLatency != nullptr;
+        if (!m_hFrameLatency)
+            Msg("! DXGI: the frame latency waitable object is not available, the frame latency applies in Present");
+    }
+    if (!m_hFrameLatency)
+    {
+        IDXGIDevice1* device1 = nullptr;
+        if (SUCCEEDED(pDevice->QueryInterface(__uuidof(IDXGIDevice1), (void**)&device1)) && device1)
+        {
+            device1->SetMaximumFrameLatency(latency);
+            _RELEASE(device1);
+        }
+    }
+    Msg("* DXGI: max frame latency %u, %s", latency,
+        m_hFrameLatency ? "waited at the frame start (r4_swap_wait)" : "limited in Present");
+}
+
+float CHW::WaitFrameLatency()
+{
+    if (!m_hFrameLatency || !m_FrameWaitOwed)
+        return 0.f;
+    m_FrameWaitOwed = false;
+#if defined(USE_DX12)
+    // Paced by the GPU's progress instead (r__dx12_gpu_pacing): vkd3d-proton releases the waitable object as its
+    // present thread retires presents, and with the recording worker in between the frame starts came in pairs (12 and
+    // 21 ms with the GPU at an even 16.4): the game's time steps, and with them motion, juddered. Frame generation's
+    // swap chain paces its own presents: its waitable object stays
+    if (ps_r__dx12_gpu_pacing && pContext && !framegen::active())
+        return pContext->WaitGpuFrame(UINT(clampr(ps_r4_frame_latency, 1, 3)));
+#endif
+    CTimer timer;
+    timer.Start();
+    WaitForSingleObject(m_hFrameLatency, 1000); // a timeout never stalls the game
+    return timer.GetElapsed_sec() * 1000.f;
+}
+#endif
+
 void CHW::DestroyDevice()
 {
+#if defined(USE_DX12)
+    // The swap chain is presented where the context records (its worker thread): nothing queued while it changes
+    if (pContext)
+        pContext->Synchronize();
+#endif
     //	Destroy state managers
     StateManager.Reset();
     RSManager.ClearStateArray();
@@ -739,8 +903,11 @@ void CHW::DestroyDevice()
     if (!is_windowed) {
         m_pSwapChain->SetFullscreenState(FALSE, NULL);
 
-        if (strstr(Core.Params, dxgiOld)) {
+        if (Core.ParamsData.test(ECoreParams::dxgi_old)) {
 #ifdef USE_DX11
+#ifdef USE_DX12
+            pDevice->ReleaseBackBuffers();
+#endif
             const auto& cd = m_ChainDesc;
             CHK_DX(m_pSwapChain->ResizeBuffers(
                 cd.BufferCount,
@@ -753,11 +920,17 @@ void CHW::DestroyDevice()
 #endif
 		}
     }
+#ifdef USE_DX11
+    DestroySwapChain();
+#ifdef USE_DX12
+    pAnnotation = nullptr; // the device's context
+    pContext = nullptr;
+#else
+    _RELEASE(pContext);
+#endif
+#else
     _SHOW_REF("refCount:m_pSwapChain", m_pSwapChain);
     _RELEASE(m_pSwapChain);
-
-#ifdef USE_DX11
-    _RELEASE(pContext);
 #endif
 
 #ifndef USE_DX11
@@ -766,7 +939,7 @@ void CHW::DestroyDevice()
     _SHOW_REF("DeviceREF:", HW.pDevice);
     _RELEASE(HW.pDevice);
 
-#if defined(USE_DX11)
+#if defined(USE_DX11) && !defined(USE_DX12)
     _RELEASE(pAnnotation);
 #endif
 
@@ -782,6 +955,11 @@ void CHW::DestroyDevice()
 //////////////////////////////////////////////////////////////////////
 void CHW::Reset(HWND hwnd)
 {
+#if defined(USE_DX12)
+    // The swap chain is presented where the context records (its worker thread): nothing queued while it changes
+    if (pContext)
+        pContext->Synchronize();
+#endif
 #if defined(USE_DX11)
     DXGI_SWAP_CHAIN_DESC1&           cd    = m_ChainDesc;
     DXGI_SWAP_CHAIN_FULLSCREEN_DESC& cd_fs = m_ChainDescFullscreen;
@@ -792,6 +970,21 @@ void CHW::Reset(HWND hwnd)
     BOOL bWindowed = (g_screenmode != 2);
 
 #if defined(USE_DX11)
+    // The frame latency waitable object exists on windowed swap chains only. A swap chain with it, or one that has to
+    // get or lose it, is created anew below instead of resized: the frame latency and the object's count start fresh
+    const bool want_waitable = ps_r4_swap_wait && bWindowed;
+    // HDR10 or HDR output turned on or off: a swap chain of the other format
+    if (want_waitable || m_FrameLatencyWaitable || cd.Format != SwapChainFormat())
+    {
+        if (!cd_fs.Windowed)
+            m_pSwapChain->SetFullscreenState(FALSE, NULL);
+        _RELEASE(pBaseZB);
+        _RELEASE(pBaseRT);
+        DestroySwapChain();
+        m_FrameLatencyWaitable = want_waitable;
+        cd.Flags = SwapChainFlags();
+        cd.Format = SwapChainFormat();
+    }
     cd_fs.Windowed = bWindowed;
 #elif defined(USE_DX10)
     cd.Windowed = bWindowed;
@@ -803,7 +996,8 @@ void CHW::Reset(HWND hwnd)
         SetForegroundWindow(hwnd);
     }
 
-    m_pSwapChain->SetFullscreenState(!bWindowed, bWindowed ? NULL : m_pOutput);
+    if (m_pSwapChain)
+        m_pSwapChain->SetFullscreenState(!bWindowed, bWindowed ? NULL : m_pOutput);
 
 #if defined(USE_DX11)
     selectResolution(cd.Width, cd.Height, bWindowed);
@@ -839,7 +1033,8 @@ void CHW::Reset(HWND hwnd)
     mode.Height      = cd.Height;
     mode.Format      = cd.Format;
     mode.RefreshRate = cd_fs.RefreshRate;
-    CHK_DX(m_pSwapChain->ResizeTarget(&mode));
+    if (m_pSwapChain)
+        CHK_DX(m_pSwapChain->ResizeTarget(&mode));
 #elif defined(USE_DX10)
     CHK_DX(m_pSwapChain->ResizeTarget(&desc));
 #endif
@@ -855,17 +1050,19 @@ void CHW::Reset(HWND hwnd)
     _RELEASE(pBaseRT);
 
 #if defined(USE_DX11)
-    UINT flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
-    if (m_SupportsVRR) {
-        flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
-    }
-
-    CHK_DX(m_pSwapChain->ResizeBuffers(
-        cd.BufferCount,
-        cd.Width,
-        cd.Height,
-        cd.Format,
-        flags));
+#if defined(USE_DX12)
+    if (m_pSwapChain)
+        pDevice->ReleaseBackBuffers();
+#endif
+    if (!m_pSwapChain)
+        CreateSwapChain();
+    else
+        CHK_DX(m_pSwapChain->ResizeBuffers(
+            cd.BufferCount,
+            cd.Width,
+            cd.Height,
+            cd.Format,
+            SwapChainFlags()));
 #elif defined(USE_DX10)
 	CHK_DX(m_pSwapChain->ResizeBuffers(
 		cd.BufferCount,
@@ -1032,7 +1229,7 @@ DXGI_RATIONAL CHW::selectRefresh(u32 dwWidth, u32 dwHeight, DXGI_FORMAT fmt)
 
     float CurrentFreq = 60.0f;
 
-	if (psDeviceFlags.is(rsRefresh60hz) || strstr(Core.Params, "-60hz"))
+	if (psDeviceFlags.is(rsRefresh60hz) || Core.ParamsData.test(ECoreParams::_60hz))
 	{
         refresh_rate = 1.f / 60.f;
         return res;
@@ -1082,6 +1279,11 @@ extern void unregister_reshade();
 
 void CHW::OnAppActivate()
 {
+#if defined(USE_DX12)
+    // The swap chain is presented where the context records (its worker thread): nothing queued while it changes
+    if (pContext)
+        pContext->Synchronize();
+#endif
 #if defined(USE_DX11)
     BOOL is_windowed = m_ChainDescFullscreen.Windowed;
 #elif defined(USE_DX10)
@@ -1094,7 +1296,7 @@ void CHW::OnAppActivate()
         m_pSwapChain->SetFullscreenState(TRUE, m_pOutput);
 
 #ifdef USE_DX11
-        if (!strstr(Core.Params, dxgiOld)) {
+        if (!Core.ParamsData.test(ECoreParams::dxgi_old)) {
             _SHOW_REF("refCount:pBaseZB", pBaseZB);
             _RELEASE(pBaseZB);
 
@@ -1104,17 +1306,15 @@ void CHW::OnAppActivate()
 
         const auto& cd = m_ChainDesc;
 
-        UINT flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
-        if (m_SupportsVRR) {
-            flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
-        }
-
+#ifdef USE_DX12
+        pDevice->ReleaseBackBuffers();
+#endif
         m_pSwapChain->ResizeBuffers(
             cd.BufferCount,
             cd.Width,
             cd.Height,
             cd.Format,
-            flags);
+            SwapChainFlags());
 
         UpdateViews();
 #endif
@@ -1126,6 +1326,11 @@ void CHW::OnAppActivate()
 
 void CHW::OnAppDeactivate()
 {
+#if defined(USE_DX12)
+    // The swap chain is presented where the context records (its worker thread): nothing queued while it changes
+    if (pContext)
+        pContext->Synchronize();
+#endif
 #if defined(USE_DX11)
     BOOL is_windowed = m_ChainDescFullscreen.Windowed;
 #elif defined(USE_DX10)
@@ -1140,7 +1345,7 @@ void CHW::OnAppDeactivate()
         m_pSwapChain->SetFullscreenState(FALSE, NULL);
 
 #ifdef USE_DX11
-        if (!strstr(Core.Params, dxgiOld)) {
+        if (!Core.ParamsData.test(ECoreParams::dxgi_old)) {
             _SHOW_REF("refCount:pBaseZB", pBaseZB);
             _RELEASE(pBaseZB);
 
@@ -1150,17 +1355,15 @@ void CHW::OnAppDeactivate()
 
         const auto& cd = m_ChainDesc;
 
-        UINT flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
-        if (m_SupportsVRR) {
-            flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
-        }
-
+#ifdef USE_DX12
+        pDevice->ReleaseBackBuffers();
+#endif
         m_pSwapChain->ResizeBuffers(
             cd.BufferCount,
             cd.Width,
             cd.Height,
             cd.Format,
-            flags);
+            SwapChainFlags());
 
         UpdateViews();
 #endif
@@ -1184,7 +1387,6 @@ BOOL CHW::support(D3DFORMAT fmt, DWORD type, DWORD usage)
 
 void CHW::updateWindowProps(HWND m_hWnd)
 {
-	//	BOOL	bWindowed				= strstr(Core.Params,"-dedicated") ? TRUE : !psDeviceFlags.is	(rsFullscreen);
     BOOL bWindowed = (g_screenmode != 2);
 
     // Set window properties depending on what mode were in.
@@ -1200,7 +1402,7 @@ void CHW::updateWindowProps(HWND m_hWnd)
 		    else
 		    {
 		        dwWindowStyle |= WS_BORDER | WS_OVERLAPPEDWINDOW;
-		        if (!strstr(Core.Params, "-no_dialog_header"))
+		        if (!Core.ParamsData.test(ECoreParams::no_dialog_header))
 		            dwWindowStyle |= WS_DLGFRAME | WS_SYSMENU | WS_MINIMIZEBOX;
 		    }
 
@@ -1467,6 +1669,11 @@ void CHW::UpdateViews()
 
     // Create a render target view
 	//R_CHK	(pDevice->GetRenderTarget			(0,&pBaseRT));
+#if defined(USE_DX12)
+    // The device wraps the swap chain's buffers; the base RT view follows the current one
+    R_CHK(pDevice->AttachSwapChain(m_pSwapChain));
+    R_CHK(pDevice->CreateBackBufferRTV(&pBaseRT));
+#else
     ID3DTexture2D* pBuffer;
 	R = m_pSwapChain->GetBuffer(0, __uuidof( ID3DTexture2D), (LPVOID*)&pBuffer);
     R_CHK(R);
@@ -1474,6 +1681,7 @@ void CHW::UpdateViews()
     R = pDevice->CreateRenderTargetView(pBuffer, NULL, &pBaseRT);
     pBuffer->Release();
     R_CHK(R);
+#endif
 
     //	Create Depth/stencil buffer
     //	HACK: DX10: hard depth buffer format

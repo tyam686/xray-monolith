@@ -1,5 +1,7 @@
 #include "pch_script.h"
 #include "gamepersistent.h"
+#include "../xrCore/crash_report.h"
+#include "../xrCore/level_preload.h"
 #include "../xrEngine/fmesh.h"
 #include "../xrEngine/xr_ioconsole.h"
 #include "../xrEngine/gamemtllib.h"
@@ -10,8 +12,6 @@
 #include "UICursor.h"
 #include "game_base_space.h"
 #include "level.h"
-#include "ParticlesObject.h"
-#include "game_base_space.h"
 #include "stalker_animation_data_storage.h"
 #include "stalker_velocity_holder.h"
 
@@ -32,6 +32,9 @@
 #include "UI/UIGameTutorial.h"
 
 #include "../xrEngine/xr_input.h"
+#include "../xrEngine/x_ray.h"
+#include "gamepad.h"
+#include "camera_flight.h"
 
 #ifndef MASTER_GOLD
 #	include "custommonster.h"
@@ -41,6 +44,9 @@
 #	include "ai_debug.h"
 #endif // _EDITOR
 #include "gametype_chooser.h"
+
+extern BOOL mt_Scheduler;
+extern BOOL mt_SchedulerRT;
 
 //#ifdef DEBUG_MEMORY_MANAGER
 //	static	void *	ode_alloc	(size_t size)								{ return Memory.mem_alloc(size,"ODE");			}
@@ -52,8 +58,37 @@
 //	static	void	ode_free	(void *ptr, size_t size)					{ return xr_free(ptr);				}
 //#endif // DEBUG_MEMORY_MANAGER
 
+// Crash reports (crash_report.h): where the game was
+static void crash_game_context(char* out, u32 size)
+{
+	if (!g_pGameLevel)
+	{
+		xr_strcpy(out, size, "Where: the main menu or a load");
+		return;
+	}
+	CActor* actor = Actor();
+	LPCSTR level = g_pGameLevel->name().c_str();
+	if (!level)
+		level = "(being changed)";
+	if (actor)
+		xr_sprintf(out, size, "Where: level %s, the actor at %.1f %.1f %.1f, frame %u", level, actor->Position().x,
+			actor->Position().y, actor->Position().z, Device.dwFrame);
+	else
+		xr_sprintf(out, size, "Where: level %s, no actor, frame %u", level, Device.dwFrame);
+	// Where the scripts run (a hang in a script loop: the main thread's own stack ends in compiled Lua code)
+	CScriptEngine* engine = g_ai_space ? &g_ai_space->script_engine() : nullptr;
+	lua_State* L = engine ? engine->lua() : nullptr;
+	char where[512];
+	if (L && lua_xr_where(L, where, sizeof(where)) > 0)
+	{
+		const u32 len = xr_strlen(out);
+		xr_sprintf(out + len, size - len, "\r\nLua: %s", where);
+	}
+}
+
 CGamePersistent::CGamePersistent(void)
 {
+	crash_report::game_context = &crash_game_context;
 	m_bPickableDOF = false;
 	m_game_params.m_e_game_type = eGameIDNoGame;
 	ambient_effect_next_time = 0;
@@ -66,8 +101,7 @@ CGamePersistent::CGamePersistent(void)
 	ambient_effect_wind_out_time = 0.f;
 	ambient_effect_wind_on = false;
 
-	ZeroMemory(ambient_sound_next_time, sizeof(ambient_sound_next_time));
-
+    ambient_sound_next_time.assign(32, 0);
 
 	m_pUI_core = NULL;
 	m_pMainMenu = NULL;
@@ -83,7 +117,7 @@ CGamePersistent::CGamePersistent(void)
 	//dSetFreeHandler				(ode_free		);
 
 	// 
-	BOOL bDemoMode = (0 != strstr(Core.Params, "-demomode "));
+	BOOL bDemoMode = Core.ParamsData.test(ECoreParams::demomode);
 	if (bDemoMode)
 	{
 		string256 fname;
@@ -158,15 +192,18 @@ void CGamePersistent::OnAppStart()
 	// load game materials
 	GMLib.Load();
 	init_game_globals();
-	__super::OnAppStart();
+	inherited::OnAppStart();
 	m_pUI_core = xr_new<ui_core>();
 	m_pMainMenu = xr_new<CMainMenu>();
 	m_pWallmarksManager = xr_new<ScriptWallmarksManager>();
+	gamepad_start();
 }
 
 
 void CGamePersistent::OnAppEnd()
 {
+	gamepad_stop();
+	level_preload::shutdown(); // its thread reads through the file system, which goes before the statics
 	if (m_pMainMenu->IsActive())
 		m_pMainMenu->Activate(false);
 
@@ -174,7 +211,7 @@ void CGamePersistent::OnAppEnd()
 	xr_delete(m_pUI_core);
 	xr_delete(m_pWallmarksManager);
 
-	__super::OnAppEnd();
+	inherited::OnAppEnd();
 
 	clean_game_globals();
 
@@ -183,15 +220,15 @@ void CGamePersistent::OnAppEnd()
 
 void CGamePersistent::Start(LPCSTR op)
 {
-	__super::Start(op);
+	inherited::Start(op);
 }
 
 void CGamePersistent::Disconnect()
 {
 	// destroy ambient particles
-	CParticlesObject::Destroy(ambient_particles);
+	Particles::Details::Destroy(ambient_particles);
 
-	__super::Disconnect();
+	inherited::Disconnect();
 	// stop all played emitters
 	::Sound->stop_emitters();
 	m_game_params.m_e_game_type = eGameIDNoGame;
@@ -201,7 +238,7 @@ void CGamePersistent::Disconnect()
 
 void CGamePersistent::OnGameStart()
 {
-	__super::OnGameStart();
+	inherited::OnGameStart();
 	UpdateGameType();
 }
 
@@ -257,7 +294,7 @@ EGameIDs ParseStringToGameType(LPCSTR str)
 
 void CGamePersistent::UpdateGameType()
 {
-	__super::UpdateGameType();
+	inherited::UpdateGameType();
 
 	m_game_params.m_e_game_type = ParseStringToGameType(m_game_params.m_game_type);
 
@@ -270,7 +307,7 @@ void CGamePersistent::UpdateGameType()
 
 void CGamePersistent::OnGameEnd()
 {
-	__super::OnGameEnd();
+	inherited::OnGameEnd();
 
 	xr_delete(g_stalker_animation_data_storage);
 	xr_delete(g_stalker_velocity_holder);
@@ -308,6 +345,7 @@ float CGamePersistent::OnRainSound(LPCSTR file)
 
 void CGamePersistent::WeathersUpdate()
 {
+	PROF_EVENT("CGamePersistent WeathersUpdate", PROF_CAT(Scene));
 	if (g_pGameLevel && !g_dedicated_server)
 	{
 		CActor* actor = smart_cast<CActor*>(Level().CurrentViewEntity());
@@ -323,14 +361,14 @@ void CGamePersistent::WeathersUpdate()
 		if (env_amb)
 		{
 			CEnvAmbient::SSndChannelVec& vec = env_amb->get_snd_channels();
-			CEnvAmbient::SSndChannelVecIt I = vec.begin();
-			CEnvAmbient::SSndChannelVecIt E = vec.end();
 
-			for (u32 idx = 0; I != E; ++I, ++idx)
+			auto I = vec.cbegin();
+			const auto E = vec.cend();
+			
+			for (size_t idx = 0; I != E; ++I, ++idx)
 			{
 				CEnvAmbient::SSndChannel& ch = **I;
-				R_ASSERT(idx<32);
-				if (ambient_sound_next_time[idx] == 0) //first
+				if (ambient_sound_next_time[idx] == 0)
 				{
 					ambient_sound_next_time[idx] = Device.dwTimeGlobal + ch.get_rnd_sound_first_time();
 				}
@@ -362,35 +400,15 @@ void CGamePersistent::WeathersUpdate()
 							snd.set_volume(bed_volume_mult);
 					}
 
-#ifdef DEBUG
-                    if (!snd._handle() && strstr(Core.Params, "-nosound"))
-                        continue;
-#endif // DEBUG
+					if (!snd._handle() || Core.ParamsData.test(ECoreParams::nosound))
+						continue;
 
 					VERIFY(snd._handle());
 					u32 _length_ms = iFloor(snd.get_length_sec() * 1000.0f);
 					ambient_sound_next_time[idx] = Device.dwTimeGlobal + _length_ms + ch.get_rnd_sound_time();
-					//					Msg("- Playing ambient sound channel [%s] file[%s]",ch.m_load_section.c_str(),snd._handle()->file_name());
 				}
 			}
-			/*
-			            if (Device.dwTimeGlobal > ambient_sound_next_time)
-			            {
-			            ref_sound* snd			= env_amb->get_rnd_sound();
-			            ambient_sound_next_time	= Device.dwTimeGlobal + env_amb->get_rnd_sound_time();
-			            if (snd)
-			            {
-			            Fvector	pos;
-			            float	angle		= ::Random.randF(PI_MUL_2);
-			            pos.x				= _cos(angle);
-			            pos.y				= 0;
-			            pos.z				= _sin(angle);
-			            pos.normalize		().mul(env_amb->get_rnd_sound_dist()).add(Device.vCameraPosition);
-			            pos.y				+= 10.f;
-			            snd->play_at_pos	(0,pos);
-			            }
-			            }
-			            */
+			
 			// start effect
 			if ((FALSE == bIndoor) && (0 == ambient_particles) && Device.dwTimeGlobal > ambient_effect_next_time)
 			{
@@ -407,7 +425,7 @@ void CGamePersistent::WeathersUpdate()
 						wind_blast_out_time;
 					ambient_effect_wind_on = true;
 
-					ambient_particles = CParticlesObject::Create(eff->particles.c_str(), FALSE, false);
+					ambient_particles	= Particles::Details::Create(eff->particles.c_str(),FALSE,false);
 					Fvector pos;
                     Fvector offset = eff->offset;
                     offset.x += Random.randF(0.5f, 5.f) * (Random.randF(0.f, 1.f) < 0.5f ? -1.f : 1.f);
@@ -516,7 +534,7 @@ void CGamePersistent::WeathersUpdate()
 
 		// if particles not playing - destroy
 		if (ambient_particles && !ambient_particles->IsPlaying())
-			CParticlesObject::Destroy(ambient_particles);
+			Particles::Details::Destroy(ambient_particles);
 	}
 }
 
@@ -525,7 +543,7 @@ bool allow_intro()
 #ifdef MASTER_GOLD
 	if (g_SASH.IsRunning())
 #else	// #ifdef MASTER_GOLD
-    if ((0 != strstr(Core.Params, "-nointro")) || g_SASH.IsRunning())
+    if (Core.ParamsData.test(ECoreParams::nointro) || g_SASH.IsRunning())
 #endif	// #ifdef MASTER_GOLD
 	{
 		return false;
@@ -536,14 +554,7 @@ bool allow_intro()
 
 bool allow_logo() // AVO: skip NVIDIA and other logos at load time
 {
-	if (0 != strstr(Core.Params, "-skiplogo"))
-	{
-		return false;
-	}
-	else
-	{
-		return true;
-	}
+	return !Core.ParamsData.test(ECoreParams::skiplogo);
 }
 
 void CGamePersistent::start_logo_intro()
@@ -581,15 +592,27 @@ void CGamePersistent::update_logo_intro()
 }
 
 namespace crash_saving {
-    extern void (*save_impl)();
-    extern void _save_impl();
+	extern void (*save_impl)();
+	extern void _save_impl();
 }
 
 void CGamePersistent::game_loaded()
 {
 	if (Device.dwPrecacheFrame <= 2)
 	{
-		if (g_pGameLevel &&
+		// A level change behind a black screen (fade_transitions): no "press any key", its callbacks as if a key
+		// was pressed at once, then the level fades in (CScreenFade)
+		if (g_pGameLevel && g_pGameLevel->bReady && g_screen_fade.loading_black() &&
+			m_game_params.m_e_game_type == eGameIDSingle)
+		{
+			Msg("intro_start game_loaded");
+			pInput->resetMouseState();
+			::luabind::functor<void> funct;
+			if (ai().script_engine().functor("_G.OnLoadingScreenKeyPrompt", funct))
+				funct();
+			update_game_loaded();
+		}
+		else if (g_pGameLevel &&
 			g_pGameLevel->bReady &&
 			(allow_intro() && psDeviceFlags2.test(rsKeypress)) &&
 			load_screen_renderer.b_need_user_input &&
@@ -629,15 +652,11 @@ void CGamePersistent::game_loaded()
 				funct();
 			}
 
-            // demonized
-            // Enable crash saving here
-            crash_saving::save_impl = &crash_saving::_save_impl;
-
-            // Callback for when player dismisses loading screen after "Press Any Key to Continue" pressed
-            if (ai().script_engine().functor("_G.OnLoadingScreenDismissed", funct))
-            {
-                funct();
-            }
+			// No "press any key" (keypress_on_start 0): the loading screen is gone already, so it is dismissed too.
+			// Scripts start their work on that callback (Interaction Dot Marks scans for its marks only after it)
+			crash_saving::save_impl = &crash_saving::_save_impl;
+			if (ai().script_engine().functor("_G.OnLoadingScreenDismissed", funct))
+				funct();
 		}
 
 		m_intro_event = 0;
@@ -647,7 +666,7 @@ void CGamePersistent::game_loaded()
 void CGamePersistent::update_game_loaded()
 {
 	xr_delete(m_intro);
-	Msg("intro_delete ::update_game_loaded");
+	load_screen_renderer.stop();
 	start_game_intro();
 
 	// demonized
@@ -702,6 +721,18 @@ extern CUISequencer* g_tutorial2;
 
 void CGamePersistent::OnFrame()
 {
+	PROF_EVENT("CGamePersistent OnFrame", PROF_CAT(GameLogic));
+	// The next level read ahead (level_changer.cpp): freed once it's loaded, or 2 minutes after the actor left
+	// (a level being changed has no name yet)
+	LPCSTR level_name = g_pGameLevel ? g_pGameLevel->name().c_str() : nullptr;
+	camera_flight::frame();
+	if (level_preload::pending()[0] && level_name && !Device.dwPrecacheFrame)
+	{
+		if (!xr_strcmp(level_preload::pending(), level_name))
+			level_preload::loaded(level_name);
+		else
+			level_preload::expire(level_preload::enabled ? 120000 : 0);
+	}
 	if (Device.dwPrecacheFrame == 5 && m_intro_event.empty())
 	{
 		m_intro_event.bind(this, &CGamePersistent::game_loaded);
@@ -814,14 +845,28 @@ void CGamePersistent::OnFrame()
 		}
 #endif // MASTER_GOLD
 	}
-	__super::OnFrame();
+	inherited::OnFrame();
 
 	if (!Device.Paused())
-		Engine.Sheduler.Update();
+	{
+		if (!mt_Scheduler)
+		{
+			PROF_EVENT("Sheduler", PROF_CAT(GameLogic));
+			::Engine.Sheduler.Update();
+		}
+		else
+		{
+            if (!mt_SchedulerRT)
+            {
+                PROF_EVENT("Sheduler RT", PROF_CAT(GameLogic));
+                ::Engine.Sheduler.UpdateInit();
+                ::Engine.Sheduler.UpdateRT();
+            }
+		}
 
-	// update weathers ambient
-	if (!Device.Paused())
+		// update weathers ambient
 		WeathersUpdate();
+	}
 
 	if (0 != pDemoFile)
 	{
@@ -884,6 +929,7 @@ void CGamePersistent::OnEvent(EVENT E, u64 P1, u64 P2)
 {
 	if (E == eQuickLoad)
 	{
+		PROF_EVENT("eQuickLoad", PROF_CAT(Scene));
 		if (Device.Paused())
 			Device.Pause(FALSE, TRUE, TRUE, "eQuickLoad");
 
@@ -1001,7 +1047,10 @@ void CGamePersistent::OnRenderPPUI_PP()
 
 void CGamePersistent::LoadTitle(bool change_tip, shared_str map_name)
 {
-	pApp->LoadStage();
+    {
+        xrCriticalSectionGuard g(loadTitleCs);
+        pApp->LoadStage();
+    }
 	if (change_tip)
 	{
 		string512 buff;
@@ -1075,6 +1124,8 @@ void CGamePersistent::RestoreEffectorDOF()
 //	m_dof		[4];	// 0-dest 1-current 2-from 3-original
 void CGamePersistent::UpdateDof()
 {
+	PROF_EVENT("CGamePersistent UpdateDof", PROF_CAT(Camera));
+
 	static float diff_far = pSettings->r_float("zone_pick_dof", "far"); //70.0f;
 	static float diff_near = pSettings->r_float("zone_pick_dof", "near"); //-70.0f;
 

@@ -7,6 +7,7 @@
 //-----------------------------------------------------------------------------
 #include "stdafx.h"
 #include "igame_level.h"
+#include "../xrCore/crash_report.h"
 #include "igame_persistent.h"
 
 #include "dedicated_server_only.h"
@@ -16,6 +17,7 @@
 #include "xr_input.h"
 #include "xr_ioconsole.h"
 #include "x_ray.h"
+#include "remote_console.h"
 #include "std_classes.h"
 #include "GameFont.h"
 #include "resource.h"
@@ -32,6 +34,7 @@
 
 #include "xrSash.h"
 #include "MonitorList.h"
+#include "renderdoc_integration.h"
 
 extern "C" void XR_EARLY_INIT();
 
@@ -109,6 +112,7 @@ static char szEngineHash[33] = DEFAULT_MODULE_HASH;
 
 void compute_build_id()
 {
+	PROF_EVENT("compute_build_id");
 	build_date = __DATE__;
 
 	int days;
@@ -170,6 +174,9 @@ ENGINE_API string_path g_sLaunchWorkingFolder;
 // startup point
 void InitEngine()
 {
+	PROF_EVENT("InitEngine");
+	DevicePtr = &Device;
+
 	Engine.Initialize();
 	while (!g_bIntroFinished) Sleep(100);
 	Device.Initialize();
@@ -197,6 +204,7 @@ extern float g_fTimeFactor;
 
 PROTECT_API void InitSettings()
 {
+	PROF_EVENT("InitSettings");
 	string_path fname;
 	FS.update_path(fname, "$game_config$", "system.ltx");
 #ifdef DEBUG
@@ -247,7 +255,7 @@ PROTECT_API void InitConsole()
 	Console->Initialize();
 
 	xr_strcpy(Console->ConfigFile, "user.ltx");
-	if (strstr(Core.Params, "-ltx "))
+	if (Core.ParamsData.test(ECoreParams::ltx))
 	{
 		string64 c_name;
 		sscanf(strstr(Core.Params, "-ltx ") + 5, "%[^ ] ", c_name);
@@ -259,7 +267,8 @@ PROTECT_API void InitConsole()
 
 PROTECT_API void InitInput()
 {
-	BOOL bCaptureInput = FALSE; // !strstr(Core.Params, "-i");
+	PROF_EVENT("InitInput");
+	BOOL bCaptureInput = FALSE;
 
 	pInput = xr_new<CInput>(bCaptureInput);
 }
@@ -303,7 +312,12 @@ void destroyConsole()
 void destroyEngine()
 {
 	Device.Destroy();
+
+	// This should prevent empty log file in some cases
+	xrLogger::FlushLog();
+
 	Engine.Destroy();
+	DevicePtr = nullptr;
 }
 
 void execUserScript()
@@ -322,12 +336,26 @@ void slowdownthread(void*)
 	for (;;)
 	{
 		if (Device.Statistic->fFPS < 30) Sleep(1);
-		if (Device.mt_bMustExit) return;
 		if (0 == pSettings) return;
 		if (0 == Console) return;
 		if (0 == pInput) return;
 		if (0 == pApp) return;
 	}
+}
+
+void CheckPrivilegySlowdown()
+{
+#ifdef DEBUG
+    if (Core.ParamsData.test(ECoreParams::slowdown))
+    {
+        thread_spawn(slowdownthread, "slowdown", 0, 0);
+    }
+    if (Core.ParamsData.test(ECoreParams::slowdown2x))
+    {
+        thread_spawn(slowdownthread, "slowdown", 0, 0);
+        thread_spawn(slowdownthread, "slowdown", 0, 0);
+    }
+#endif // DEBUG
 }
 
 LPCSTR xr_ToUTF8(LPCSTR input, int max_length)
@@ -336,7 +364,7 @@ LPCSTR xr_ToUTF8(LPCSTR input, int max_length)
 	UConverter *conv_from = ucnv_open("cp1251", &errorCode);
 	R_ASSERT3(conv_from, "[Discord RPC] Error creating UConverter!\n", std::to_string(errorCode).c_str());
 
-	std::vector<UChar> converted(strlen(input) * 2);
+	xr_vector<UChar> converted(strlen(input) * 2);
 	int32_t conv_len = ucnv_toUChars(conv_from, &converted[0], converted.size(), input, strlen(input), &errorCode);
 	if (errorCode != U_ZERO_ERROR)
 	{
@@ -348,7 +376,7 @@ LPCSTR xr_ToUTF8(LPCSTR input, int max_length)
 	ucnv_close(conv_from);
 
 	// needs to be static so the data buffer is still valid after this function returns
-	static std::string g;
+	static xr_string g;
 	g.clear();
 
 	g.resize(converted.size() * 4);
@@ -611,11 +639,11 @@ void Startup()
 	// ...command line for auto start
 	{
 		LPCSTR pStartup = strstr(Core.Params, "-start ");
-		if (pStartup) Console->Execute(pStartup + 1);
+		if (Core.ParamsData.test(ECoreParams::start)) Console->Execute(pStartup + 1);
 	}
 	{
 		LPCSTR pStartup = strstr(Core.Params, "-load ");
-		if (pStartup) Console->Execute(pStartup + 1);
+		if (Core.ParamsData.test(ECoreParams::load)) Console->Execute(pStartup + 1);
 	}
 
 	// Initialize APP
@@ -626,6 +654,7 @@ void Startup()
 	g_pGamePersistent = (IGame_Persistent*)NEW_INSTANCE(CLSID_GAME_PERSISTANT);
 	g_SpatialSpace = xr_new<ISpatial_DB>();
 	g_SpatialSpacePhysic = xr_new<ISpatial_DB>();
+	g_SpatialSpaceLights = xr_new<ISpatial_DB>();
 
 	// Destroy LOGO
 	DestroyWindow(logoWindow);
@@ -643,7 +672,7 @@ void Startup()
 
 	// Main cycle
 	Msg("* [x-ray]: Starting Main Loop");
-	Memory.mem_usage();
+	//Memory.mem_usage();
 
 	Device.Run();
 
@@ -657,6 +686,7 @@ void Startup()
 	// Destroy APP
 	xr_delete(g_SpatialSpacePhysic);
 	xr_delete(g_SpatialSpace);
+	xr_delete(g_SpatialSpaceLights);
 	DEL_INSTANCE(g_pGamePersistent);
 
 	xr_delete(pApp);
@@ -940,11 +970,55 @@ ENGINE_API bool g_dedicated_server = false;
 
 #endif // DEDICATED_SERVER
 
+// appdata\stat_startup (a file next to bin): log lines timed from the start and the CPU passes from the file system's
+// start to the main menu as totals (xrCore.cpp)
+static bool g_stat_startup = false;
+extern BOOL logTimestampsStartup;
+
+static void stat_startup_begin()
+{
+	string_path path;
+	GetModuleFileName(NULL, path, sizeof(path));
+	if (char* slash = strrchr(path, '\\'))
+		*slash = 0;
+	xr_strcat(path, "\\..\\appdata\\stat_startup");
+	g_stat_startup = GetFileAttributes(path) != INVALID_FILE_ATTRIBUTES;
+	logTimestampsStartup = g_stat_startup;
+}
+
+static void stat_startup_core_ready()
+{
+	if (!g_stat_startup)
+		return;
+	FILETIME created, exited, kernel, user, now;
+	GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+	GetSystemTimeAsFileTime(&now);
+	const u64 since = ((u64(now.dwHighDateTime) << 32 | now.dwLowDateTime) -
+		(u64(created.dwHighDateTime) << 32 | created.dwLowDateTime)) / 10000;
+	Msg("* [stat_startup] core ready %llu ms after the process started", since);
+}
+
+// Main thread, every frame until the main menu shows
+static void stat_startup_frame()
+{
+	if (!g_stat_startup || !g_pGamePersistent || !g_pGamePersistent->m_pMainMenu ||
+		!g_pGamePersistent->m_pMainMenu->IsActive())
+		return;
+	g_stat_startup = false;
+	Msg("* [stat_startup] main menu");
+#if XRCORE_PROFILER == PROFILER_NONE
+	if (xr_prof::total_capture_active())
+		xr_prof::stop_capture();
+#endif
+	logTimestampsStartup = FALSE;
+}
+
 int APIENTRY WinMain_impl(HINSTANCE hInstance,
                           HINSTANCE hPrevInstance,
                           char* lpCmdLine,
                           int nCmdShow)
 {
+	stat_startup_begin();
 #ifdef DEDICATED_SERVER
     Debug._initialize(true);
 #else // DEDICATED_SERVER
@@ -1054,7 +1128,8 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 		splashH,
 		SWP_SHOWWINDOW
 	);
-	
+	// Rounded corners (radius 12 px); the window owns the region afterwards
+	SetWindowRgn(logoWindow, CreateRoundRectRgn(0, 0, splashW + 1, splashH + 1, 24, 24), TRUE);
 	UpdateWindow(logoWindow);
 
 	// AVI
@@ -1077,9 +1152,12 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 
 	compute_build_id();
 	Core._initialize("xray", NULL, TRUE, fsgame[0] ? fsgame : NULL);
+	renderdoc_initialize();
+	stat_startup_core_ready();
 
 	InitSettings();
 	Msg(XRAY_MONOLITH_VERSION);
+	remote_console::start_watchdog();
 
 	{
 		FS_FileSet fset;
@@ -1139,9 +1217,15 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 		}
 
 		extern bool ignore_verify;
-		ignore_verify = !strstr(Core.Params, "-dbgdev");
+		ignore_verify = !Core.ParamsData.test(ECoreParams::dbgdev);
 
 		Msg("command line %s", Core.Params);
+		/*Msg("params: ");
+		for (const auto& v: Core.ParamsData.getBitsetAsMap())
+		{
+			Msg("%s: %s", v.first.c_str(), v.second ? "true" : "false");
+		}*/
+
 		LPCSTR sashName = "-openautomate ";
 		if (strstr(lpCmdLine, sashName))
 		{
@@ -1162,9 +1246,9 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 		};
 
 #ifndef DEDICATED_SERVER
-		if (strstr(Core.Params, "-r2a"))
+		if (Core.ParamsData.test(ECoreParams::r2a))
 			Console->Execute("renderer renderer_r2a");
-		else if (strstr(Core.Params, "-r2"))
+		else if (Core.ParamsData.test(ECoreParams::r2))
 			Console->Execute("renderer renderer_r2");
 		else
 		{
@@ -1177,7 +1261,7 @@ int APIENTRY WinMain_impl(HINSTANCE hInstance,
 #endif
 		//. InitInput ( );
 		Engine.External.Initialize();
-		Console->Execute("stat_memory");
+		Console->Execute("stat_memory_async");
 
 		Startup();
 		Core._destroy();
@@ -1240,6 +1324,19 @@ int APIENTRY WinMain(HINSTANCE hInstance,
 {
   // Initialize LuaJIT low-memory pool FIRST, before any DLLs load and fragment
 	// the lower 2GB address space.
+	// Build step: the function names for crash reports from the PDB, then out (crash_report.h)
+	if (LPCSTR dump = strstr(lpCmdLine, "-dump_symbols "))
+	{
+		string_path out;
+		xr_strcpy(out, dump + 14);
+		LPSTR path = out;
+		if (*path == '"')
+			++path;
+		if (LPSTR quote = strchr(path, '"'))
+			*quote = 0;
+		return crash_report::dump_symbols(path) ? 0 : 1;
+	}
+
 	XR_EARLY_INIT();
   
 	// Enable per-monitor DPI awareness so GetMonitorInfo returns real pixel sizes.
@@ -1319,8 +1416,109 @@ void _InitializeFont(CGameFont*& F, LPCSTR section, u32 flags)
 		F->SetInterval(pSettings->r_fvector2(section, "interval"));
 }
 
+// The thread that created the application (the main thread): the only one that draws the loading screen
+static DWORD s_app_thread = 0;
+
+ENGINE_API int g_fade_transitions = 1;
+ENGINE_API CScreenFade g_screen_fade;
+extern ENGINE_API BOOL g_appLoaded;
+
+float CScreenFade::elapsed_ms() const
+{
+	return float(CPU::QPC() - m_start) * 1000.f / float(CPU::qpc_freq);
+}
+
+void CScreenFade::fade_out(u32 ms, std::function<void()> on_black)
+{
+	m_state = sOut;
+	m_start = CPU::QPC();
+	m_ms = ms;
+	m_on_black = std::move(on_black);
+	m_black_reached = false;
+}
+
+void CScreenFade::hold_for_load()
+{
+	m_state = sLoad;
+	m_on_black = nullptr;
+	m_load_started = false;
+	m_precache_seen = false;
+}
+
+void CScreenFade::cancel()
+{
+	m_state = sNone;
+	m_on_black = nullptr;
+	m_black_reached = false;
+}
+
+void CScreenFade::OnFrame()
+{
+	if (!m_black_reached)
+		return;
+	m_black_reached = false;
+	// Moved out first: it may start the load (hold_for_load)
+	std::function<void()> f = std::move(m_on_black);
+	m_on_black = nullptr;
+	if (f)
+		f();
+}
+
+void CScreenFade::OnRender()
+{
+	float alpha = 0.f;
+	switch (m_state)
+	{
+	case sNone:
+		return;
+	case sOut:
+		alpha = elapsed_ms() / float(m_ms);
+		if (alpha >= 1.f)
+		{
+			alpha = 1.f;
+			m_state = sBlack;
+			m_start = CPU::QPC();
+			m_black_reached = true;
+		}
+		break;
+	case sBlack:
+		alpha = 1.f;
+		// The travel request didn't start a load (refused): back to the game
+		if (elapsed_ms() > 5000.f)
+		{
+			m_state = sIn;
+			m_start = CPU::QPC();
+			m_ms = 500;
+		}
+		break;
+	case sLoad:
+		alpha = 1.f;
+		if (m_load_started && Device.dwPrecacheFrame)
+			m_precache_seen = true;
+		// The new level's load and its precache frames are over (the loading screen, black, is gone with them): it
+		// fades in
+		if (m_precache_seen && g_appLoaded && !Device.dwPrecacheFrame && !load_screen_renderer.b_registered)
+		{
+			m_state = sIn;
+			m_start = CPU::QPC();
+			m_ms = 1200;
+		}
+		break;
+	case sIn:
+		alpha = 1.f - elapsed_ms() / float(m_ms);
+		if (alpha <= 0.f)
+		{
+			m_state = sNone;
+			return;
+		}
+		break;
+	}
+	pApp->m_pRender->draw_screen_fade(alpha);
+}
+
 CApplication::CApplication()
 {
+	s_app_thread = GetCurrentThreadId();
 	ll_dwReference = 0;
 
 	max_load_stage = 0;
@@ -1342,6 +1540,9 @@ CApplication::CApplication()
 
 	// Register us
 	Device.seqFrame.Add(this, REG_PRIORITY_HIGH + 1000);
+	// Over the game and its HUD, under the cursor (2) and the console (1)
+	Device.seqRender.Add(&g_screen_fade, 3);
+	Device.seqFrame.Add(&g_screen_fade, REG_PRIORITY_LOW);
 
 	if (psDeviceFlags.test(mtSound)) Device.seqFrameMT.Add(&SoundProcessor);
 	else Device.seqFrame.Add(&SoundProcessor);
@@ -1358,6 +1559,8 @@ CApplication::CApplication()
 CApplication::~CApplication()
 {
 	Console->Hide();
+	Device.seqRender.Remove(&g_screen_fade);
+	Device.seqFrame.Remove(&g_screen_fade);
 
 	// font
 	xr_delete(pFontSystem);
@@ -1394,6 +1597,7 @@ void CApplication::OnEvent(EVENT E, u64 P1, u64 P2)
 	}
 	else if (E == eStart)
 	{
+		PROF_EVENT("CApplication::OnEvent: eStart", PROF_CAT(Scene));
 		LPSTR op_server = LPSTR(P1);
 		LPSTR op_client = LPSTR(P2);
 		Level_Current = u32(-1);
@@ -1488,6 +1692,8 @@ void CApplication::OnEvent(EVENT E, u64 P1, u64 P2)
 }
 
 static CTimer phase_timer;
+int ps_stat_memory_on_load = 0;
+bool g_stat_next_load = false;
 extern ENGINE_API BOOL g_appLoaded = FALSE;
 ENGINE_API int psLoadingScreenEarly = 0;
 //AVO: used by SPAWN_ANTIFREEZE (by alpet)
@@ -1500,6 +1706,7 @@ void CApplication::LoadBegin()
 	if (1 == ll_dwReference)
 	{
 		g_appLoaded = FALSE;
+		g_screen_fade.on_load_begin();
 
 		//AVO:
 		g_bootComplete = FALSE;
@@ -1514,6 +1721,13 @@ void CApplication::LoadBegin()
 #endif
 		phase_timer.Start();
 		load_stage = 0;
+#if XRCORE_PROFILER == PROFILER_NONE
+		if (g_stat_next_load)
+		{
+			g_stat_next_load = false;
+			xr_prof::start_total_capture("load to the end of the precache frames");
+		}
+#endif
 	}
 }
 
@@ -1523,8 +1737,11 @@ void CApplication::LoadEnd()
 	if (0 == ll_dwReference)
 	{
 		Msg("* phase time: %d ms", phase_timer.GetElapsed_ms());
-		Msg("* phase cmem: %lld K", Memory.mem_usage() / 1024);
-		Console->Execute("stat_memory");
+		if (ps_stat_memory_on_load)
+		{
+			Msg("* phase cmem: %lld K", Memory.mem_usage() / 1024);
+			Console->Execute("stat_memory");
+		}
 		g_appLoaded = TRUE;
 		m_loading_logo_level[0] = 0;
 		m_loading_logo[0] = 0;
@@ -1552,6 +1769,10 @@ PROTECT_API void CApplication::LoadDraw()
 	PROF_EVENT(PROF_CAT(UI));
 
 	if (g_appLoaded) return;
+	// The level loads on a worker thread while the main one loads A-Life (alife_graph_registry.cpp); its load stages
+	// only count. Drawing from both used the immediate context from two threads, and under D3DMetal (macOS) the
+	// loading screen's Present then waited forever
+	if (GetCurrentThreadId() != s_app_thread) return;
 	Device.dwFrame += 1;
 
 
@@ -1579,7 +1800,7 @@ void CApplication::LoadStage()
 	VERIFY(ll_dwReference);
 	Msg("* phase time: %d ms", phase_timer.GetElapsed_ms());
 	phase_timer.Start();
-	Msg("* phase cmem: %lld K", Memory.mem_usage() / 1024);
+	//Msg("* phase cmem: %lld K", Memory.mem_usage() / 1024);
 
 	if (g_pGamePersistent->GameType() == 1 && !xr_strcmp(g_pGamePersistent->m_game_params.m_alife, "alife"))
 		max_load_stage = 17;
@@ -1596,12 +1817,11 @@ void CApplication::LoadSwitch()
 void CApplication::OnFrame()
 {
 	PROF_EVENT(PROF_CAT(GameLogic));
+	stat_startup_frame();
 
 	Engine.Event.OnFrame();
 	g_SpatialSpace->update();
 	g_SpatialSpacePhysic->update();
-	if (g_pGameLevel)
-		g_pGameLevel->SoundEvent_Dispatch();
 }
 
 void CApplication::Level_Append(LPCSTR folder)
@@ -1714,12 +1934,13 @@ void CApplication::Level_Set(u32 L)
 	//SECUROM_MARKER_PERFORMANCE_ON(9)
 
 	if (L >= Levels.size()) return;
-	FS.get_path("$level$")->_set(Levels[L].folder);
 
 	static string_path path;
 
 	if (Level_Current != L)
 	{
+		// The level_load worker calls this too (IGame_Level::Load), never re-point $level$ for an unchanged level
+		FS.get_path("$level$")->_set(Levels[L].folder);
 		path[0] = 0;
 
 		Level_Current = L;
@@ -1936,7 +2157,7 @@ void doBenchmark(LPCSTR name)
 		Engine.External.Initialize();
 
 		xr_strcpy(Console->ConfigFile, "user.ltx");
-		if (strstr(Core.Params, "-ltx "))
+		if (Core.ParamsData.test(ECoreParams::ltx))
 		{
 			string64 c_name;
 			sscanf(strstr(Core.Params, "-ltx ") + 5, "%[^ ] ", c_name);

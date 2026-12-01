@@ -92,7 +92,6 @@ private:
 
 public:
 	CTextureDescrMngr m_textures_description;
-	//.	CInifile*											m_textures_description;
 	xr_vector<std::pair<shared_str, R_constant_setup*>> v_constant_setup;
 	lua_State* LSVM;
 	BOOL bDeferredLoad;
@@ -100,6 +99,8 @@ private:
 	void LS_Load();
 	void LS_Unload();
 public:
+	const map_Texture& textures() const { return m_textures; } // stat_tex_stream
+	const map_PS& pixel_shaders() const { return m_ps; } // r4_gpu_passes_split
 	// Miscelaneous
 	void _ParseList(sh_list& dest, LPCSTR names);
 	IBlender* _GetBlender(LPCSTR Name);
@@ -116,8 +117,6 @@ public:
 
 	// Editor cooperation
 	void ED_UpdateBlender(LPCSTR Name, IBlender* data);
-	void ED_UpdateMatrix(LPCSTR Name, CMatrix* data);
-	void ED_UpdateConstant(LPCSTR Name, CConstant* data);
 #ifdef _EDITOR
 	void							ED_UpdateTextures	(AStringVec* names);
 #endif
@@ -191,6 +190,8 @@ public:
 	SMatrixList* _CreateMatrixList(SMatrixList& L);
 	void _DeleteMatrixList(const SMatrixList* L);
 
+	Shader* _CreateShader(Shader* InShader);
+
 	SConstantList* _CreateConstantList(SConstantList& L);
 	void _DeleteConstantList(const SConstantList* L);
 
@@ -233,7 +234,9 @@ public:
 	void DeferredLoad(BOOL E) { bDeferredLoad = E; }
 	void DeferredUpload();
 	void DeferredUnload();
+	void UnloadAllTexturesOnLevelUnload();
 	void Evict();
+    void EvictStalledTextures();
 	void StoreNecessaryTextures();
 	void DestroyNecessaryTextures();
 	void Dump(bool bBrief);

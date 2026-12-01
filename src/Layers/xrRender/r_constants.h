@@ -133,9 +133,8 @@ struct ECORE_API R_constant : public xr_resource
 	R_constant_load samp;
 	R_constant_setup* handler;
 
-	R_constant() : type(u16(-1)), destination(0), handler(NULL)
-	{
-	};
+	R_constant() : type(u16(-1)), destination(0), handler(nullptr) {};
+	//R_constant& operator=(const R_constant& Other) = delete;
 
 	IC R_constant_load& get_load(u32 destination)
 	{
@@ -182,6 +181,10 @@ typedef resptr_core<R_constant, resptr_base<R_constant>> ref_constant;
 class ECORE_API R_constant_setup
 {
 public:
+	// The value it writes holds for a whole render (environment, camera, console values): set once per render per
+	// constant instead of at every shader change (r4_constants_per_frame, CBackend::set_Constants)
+	bool per_frame = false;
+
 	virtual void setup(R_constant* C) = 0;
 
 	virtual ~R_constant_setup()
@@ -194,6 +197,13 @@ class ECORE_API R_constant_table : public xr_resource_flagged
 public:
 	typedef xr_vector<ref_constant> c_table;
 	c_table table;
+
+	// CBackend::set_Constants: the constants with a handler, built at the first bind (after parse, merge, copy);
+	// handlers_always holds the ones that register the constant for later writes (transforms, tree, hemi...), run at
+	// every bind; the per-frame ones (R_constant_setup::per_frame) only when a buffer of the table wasn't written
+	// in this render yet (dx10ConstantBuffer::frame_written)
+	xr_vector<R_constant*> handlers_all, handlers_always;
+	bool handlers_built = false;
 
 #if defined(USE_DX10) || defined(USE_DX11)
 	typedef std::pair<u32, ref_cbuffer> cb_table_record;
@@ -209,8 +219,12 @@ private:
 #endif	//	USE_DX10
 
 public:
+	//R_constant_table() = default;
 	~R_constant_table();
 
+	//R_constant_table& operator=(const R_constant& Other) = delete;
+
+	void _copy(const R_constant_table& Other);
 	void clear();
 	BOOL parse(void* desc, u32 destination);
 	void merge(R_constant_table* C);
@@ -220,7 +234,7 @@ public:
 	BOOL equal(R_constant_table& C);
 	BOOL equal(R_constant_table* C) { return equal(*C); }
 	BOOL empty() { return 0 == table.size(); }
-private:
+
 };
 
 typedef resptr_core<R_constant_table, resptr_base<R_constant_table>> ref_ctable;

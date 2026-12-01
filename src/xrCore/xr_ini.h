@@ -1,6 +1,6 @@
 #pragma once
 
-#include <fastdelegate/fastdelegate.h>
+#include "xr_delegate.h"
 
 // refs
 class CInifile;
@@ -78,7 +78,7 @@ public:
 	typedef Root::const_iterator RootCIt;
 
 #ifndef _EDITOR
-	typedef fastdelegate::FastDelegate1<LPCSTR, bool> allow_include_func_t;
+	typedef xr_delegate<bool(LPCSTR)> allow_include_func_t;
 #endif
 	static CInifile* Create(LPCSTR szFileName, BOOL ReadOnly = TRUE);
 	static void Destroy(CInifile*);
@@ -92,6 +92,19 @@ public:
 private:
 	string_path m_file_name;
 	Root DATA;
+	// Hash index of DATA by section name (ini_index): the same answers as the binary search over the sorted names,
+	// without its string compares (system.ltx has tens of thousands of sections, mods look them up by the million
+	// while scripts load). Positions in DATA; valid while DATA's buffer and size are the ones it was built for
+	// (built after every change made here), otherwise the binary search answers
+	struct SectIndex
+	{
+		xr_vector<u64> slots; // hash << 32 | position + 1, 0 = empty
+		u32 mask = 0;
+		const Sect* data = nullptr;
+		size_t size = 0;
+	} m_sect_index;
+	void BuildSectIndex();
+	RootCIt FindSect(LPCSTR S) const;
 	void Load(IReader* F, LPCSTR path
 #ifndef _EDITOR
 	          , allow_include_func_t allow_include_func = NULL
@@ -128,12 +141,14 @@ public:
 	
 private:
 	static xr_unordered_flat_map<xr_string, Root> CachedData;
+	static xr_unordered_flat_map<xr_string, Root> CachedTexts; // texts parsed from memory, by path and text
 	static xrCriticalSection CacheCS;
 
 public:
 	static void InvalidateCache(LPCSTR path = nullptr);
 	static void CInifile::GetCacheStats(u64& files_cached, u64& total_bytes, u64& section_count)
 	{
+        xrCriticalSectionGuard g(CacheCS);
 		total_bytes = 0;
 		section_count = 0;
 		files_cached = CachedData.size();
@@ -271,6 +286,8 @@ public:
 	u32 section_count() const;
 	BOOL section_exist(LPCSTR S) const;
 	BOOL section_exist(const shared_str& S) const;
+	// The section named exactly S (as section_exist finds it), or null
+	const Sect* find_section(LPCSTR S) const;
 	Root& sections() { return DATA; }
 	Root const& sections() const { return DATA; }
 

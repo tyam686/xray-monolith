@@ -132,6 +132,9 @@
     <ClCompile Include="LocatorAPI.cpp">
       <Filter>FS</Filter>
     </ClCompile>
+    <ClCompile Include="profiler_lite.cpp">
+      <Filter>Profiling</Filter>
+    </ClCompile>
     <ClCompile Include="LocatorAPI_auth.cpp">
       <Filter>FS</Filter>
     </ClCompile>
@@ -193,6 +196,15 @@
       <Filter>Debug core</Filter>
     </ClCompile>
     <ClCompile Include="xrDebugNew.cpp">
+      <Filter>Debug core</Filter>
+    </ClCompile>
+    <ClCompile Include="mod_origin.cpp">
+      <Filter>Debug core</Filter>
+    </ClCompile>
+    <ClCompile Include="crash_report.cpp">
+      <Filter>Debug core</Filter>
+    </ClCompile>
+    <ClCompile Include="level_preload.cpp">
       <Filter>Debug core</Filter>
     </ClCompile>
     <ClCompile Include="blackbox\BlackBoxUI.cpp">
@@ -291,6 +303,10 @@
     <ClCompile Include="mezz_stringbuffer.cpp">
       <Filter>shared memory/string library</Filter>
     </ClCompile>
+    <ClCompile Include="DateTime.cpp">
+      <Filter>FS</Filter>
+    </ClCompile>
+    <ClCompile Include="xrParams.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="FTimer.h">
@@ -479,6 +495,15 @@
     <ClInclude Include="xrDebug.h">
       <Filter>Debug core</Filter>
     </ClInclude>
+    <ClInclude Include="mod_origin.h">
+      <Filter>Debug core</Filter>
+    </ClInclude>
+    <ClInclude Include="crash_report.h">
+      <Filter>Debug core</Filter>
+    </ClInclude>
+    <ClInclude Include="level_preload.h">
+      <Filter>Debug core</Filter>
+    </ClInclude>
     <ClInclude Include="xrDebug_macros.h">
       <Filter>Debug core</Filter>
     </ClInclude>
@@ -608,14 +633,31 @@
     <ClInclude Include="profiler.h">
       <Filter>Profiling</Filter>
     </ClInclude>
-    <ClInclude Include="..\3rd party\robin_hood\robin_hood.h" />
-    <ClInclude Include="..\3rd party\fastdelegate\fastdelegate.h" />
-    <ClInclude Include="_noncopyable.h">
-      <Filter>Kernel</Filter>
+    <ClInclude Include="profiler_lite.h">
+      <Filter>Profiling</Filter>
     </ClInclude>
     <ClInclude Include="_thread_types.h">
       <Filter>Kernel</Filter>
     </ClInclude>
+    <ClInclude Include="DateTime.hpp">
+      <Filter>FS</Filter>
+    </ClInclude>
+    <ClInclude Include="RingBuffer.h">
+      <Filter>FS</Filter>
+    </ClInclude>
+    <ClInclude Include="TimeUtils.h" />
+    <ClInclude Include="xrParams.h" />
+    <ClInclude Include="xr_delegate.h">
+      <Filter>Kernel</Filter>
+    </ClInclude>
+    <ClInclude Include="_global_functions.h">
+      <Filter>Kernel</Filter>
+    </ClInclude>
+    <ClInclude Include="_noncopyable.h">
+      <Filter>Kernel</Filter>
+    </ClInclude>
+    <ClInclude Include="..\3rd party\fastdelegate\fastdelegate.h" />
+    <ClInclude Include="..\3rd party\robin_hood\robin_hood.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="xrCore.rc" />

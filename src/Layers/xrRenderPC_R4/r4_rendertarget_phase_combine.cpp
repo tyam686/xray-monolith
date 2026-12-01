@@ -1,8 +1,13 @@
 #include "stdafx.h"
+#include "r4_vrs.h"
+#include "../xrRender/shader_patches.h"
 #include "../../xrEngine/igame_persistent.h"
 #include "../../xrEngine/environment.h"
 
 #include "../xrRender/dxEnvironmentRender.h"
+#ifdef USE_DX12
+#include "r4_framegen.h"
+#endif
 
 #define STENCIL_CULL 0
 
@@ -16,7 +21,7 @@ void CRenderTarget::DoAsyncScreenshot()
 		HRESULT hr;
 
 		//	HACK: unbind RT. CopyResourcess needs src and targetr to be unbound.
-		//u_setrt				( Device.dwWidth,Device.dwHeight,HW.pBaseRT,NULL,NULL,HW.pBaseZB);
+		//u_setrt				( Device.dwRenderWidth,Device.dwRenderHeight,HW.pBaseRT,NULL,NULL,HW.pBaseZB);
 
 		//ID3DTexture2D *pTex = 0;
 		//if (RImplementation.o.dx10_msaa)
@@ -27,9 +32,19 @@ void CRenderTarget::DoAsyncScreenshot()
 
 		//HW.pDevice->CopyResource( t_ss_async, pTex );
 		ID3DTexture2D* pBuffer;
+#ifdef USE_DX12
+		pBuffer = nullptr;
+		hr = HW.pDevice->GetBackBuffer(&pBuffer);
+		if (SUCCEEDED(hr) && pBuffer)
+		{
+			HW.pContext->CopyResource(t_ss_async, pBuffer);
+			_RELEASE(pBuffer);
+		}
+#else
 		hr = HW.m_pSwapChain->GetBuffer(0, __uuidof( ID3D10Texture2D), (LPVOID*)&pBuffer);
 		// TODO: this won't work in DX11 with HDR due to texture format incompat
 		HW.pContext->CopyResource(t_ss_async, pBuffer);
+#endif
 
 
 		RImplementation.m_bMakeAsyncSS = false;
@@ -38,9 +53,29 @@ void CRenderTarget::DoAsyncScreenshot()
 
 float hclip(float v, float dim) { return 2.f * v / dim - 1.f; }
 
+// The 3DSS lenses can draw after the upscaler only when every lens shader that reads the screen size (screen_res) also
+// takes its screen position from nextray_lens_res (the neXt-Ray patch mod's 3DSS lens shaders); with the stock ones
+// they draw before it, as without an upscaler. Reticles that only read their own texture work either way
+static bool scope_lenses_draw_late()
+{
+	const auto& items = RImplementation.GMBase.RGraph.mapScopeHUDSorted;
+	if (items.empty())
+		return false;
+	for (const auto& it : items)
+	{
+		ShaderElement* se = it.pSE;
+		if (!se || se->passes.empty())
+			return false;
+		R_constant_table* ct = se->passes[0]->constants._get();
+		if (ct && ct->get("screen_res") && !ct->get("nextray_lens_res"))
+			return false;
+	}
+	return true;
+}
+
 void CRenderTarget::phase_combine()
 {
-	PIX_EVENT(phase_combine);
+	PIX_EVENT_C(phase_combine, dx10_marker_combine);
 	
 	bool ssfx_PrevPos_Requiered = false;
 
@@ -51,21 +86,26 @@ void CRenderTarget::phase_combine()
 	Fvector2 p0, p1;
 
 	//*** exposure-pipeline
-	u32			gpu_id = Device.dwFrame % HW.Caps.iGPUNum;
-	if (Device.m_SecondViewport.IsSVPActive()) //--#SM+#-- +SecondVP+
+	if (Device.m_SecondViewport.IsSVPActive())	//--#SM+#-- +SecondVP+ Fix for screen flickering
 	{
-		// clang-format off
-		gpu_id = (Device.dwFrame - 1) % HW.Caps.iGPUNum;
+		if (t_LUM_src != rt_LUM_pool[0]->pTexture)
+			t_LUM_src->surface_set(rt_LUM_pool[0]->pSurface);
+		if (t_LUM_dest != rt_LUM_pool[1]->pTexture)
+			t_LUM_dest->surface_set(rt_LUM_pool[1]->pSurface);
 	}
+	else
 	{
-		t_LUM_src->surface_set(rt_LUM_pool[gpu_id * 2 + 0]->pSurface);
-		t_LUM_dest->surface_set(rt_LUM_pool[gpu_id * 2 + 1]->pSurface);
+		if (t_LUM_src != rt_LUM_pool[0]->pTexture)
+			t_LUM_src->surface_set(rt_LUM_pool[0]->pSurface);
+		if (t_LUM_dest != rt_LUM_pool[1]->pTexture)
+			t_LUM_dest->surface_set(rt_LUM_pool[1]->pSurface);
 	}
 
 	if (RImplementation.o.ssao_hdao && RImplementation.o.ssao_ultra)
 	{
 		if (ps_r_ssao > 0)
 		{
+			PROF_EVENT("PHASE_AMBIENT_OCCLUSION", PROF_CAT(Rendering));
 			PIX_EVENT(phase_hdao);
 			phase_hdao();
 		}
@@ -119,14 +159,14 @@ void CRenderTarget::phase_combine()
 			if (RImplementation.o.ssfx_ao && ps_ssfx_ao.y > 0)
 			{
 				ssfx_PrevPos_Requiered = true;
-				phase_ssfx_ao(); // [SSFX] - New AO Phase
+				{ PIX_EVENT(phase_ssfx_ao); phase_ssfx_ao(); } // [SSFX] - New AO Phase
 			}
 
 			if (RImplementation.o.ssfx_il && ps_ssfx_il.y > 0)
 			{
 				PIX_EVENT(phase_ssfx_il);
 				ssfx_PrevPos_Requiered = true;
-				phase_ssfx_il(); // [SSFX] - New IL Phase
+				{ PIX_EVENT(phase_ssfx_il); phase_ssfx_il(); } // [SSFX] - New IL Phase
 			}
 		}
 	}
@@ -161,11 +201,11 @@ void CRenderTarget::phase_combine()
 		//RCache.set_ColorWriteEnable					();
 		//	Moved to shader!
 		//RCache.set_Z(FALSE);
-		g_pGamePersistent->Environment().RenderSky();
+		{ PIX_EVENT(SKY); g_pGamePersistent->Environment().RenderSky(); }
 
 		//	Igor: Render clouds before compine without Z-test
 		//	to avoid siluets. HOwever, it's a bit slower process.
-		g_pGamePersistent->Environment().RenderClouds();
+		{ PIX_EVENT(CLOUDS); g_pGamePersistent->Environment().RenderClouds(); }
 
 		//	Moved to shader!
 		//RCache.set_Z(TRUE);
@@ -198,7 +238,7 @@ void CRenderTarget::phase_combine()
 	// Draw full-screen quad textured with our scene image
 	if (!_menu_pp)
 	{
-		PIX_EVENT(combine_1);
+		PIX_EVENT_C(combine_1, dx10_marker_combine);
 		// Compute params
 		CEnvDescriptorMixer& envdesc = *g_pGamePersistent->Environment().CurrentEnv;
 		const float minamb = 0.001f;
@@ -245,8 +285,8 @@ void CRenderTarget::phase_combine()
 
 		/*
 		// Fill VB
-		//float	_w					= float(Device.dwWidth);
-		//float	_h					= float(Device.dwHeight);
+		//float	_w					= float(Device.dwRenderWidth);
+		//float	_h					= float(Device.dwRenderHeight);
 		//p0.set						(.5f/_w, .5f/_h);
 		//p1.set						((_w+.5f)/_w, (_h+.5f)/_h );
 		//p0.set						(.5f/_w, .5f/_h);
@@ -266,8 +306,8 @@ void CRenderTarget::phase_combine()
 		*/
 
 		// Fill VB
-		float scale_X = float(Device.dwWidth) / float(TEX_jitter);
-		float scale_Y = float(Device.dwHeight) / float(TEX_jitter);
+		float scale_X = float(Device.dwRenderWidth) / float(TEX_jitter);
+		float scale_Y = float(Device.dwRenderHeight) / float(TEX_jitter);
 
 		// Fill vertex buffer
 		FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
@@ -346,12 +386,15 @@ void CRenderTarget::phase_combine()
 
 	if (RImplementation.o.ssfx_ssr && !Device.m_SecondViewport.IsSVPFrame())
 	{
+		PIX_EVENT(phase_ssfx_ssr);
 		ssfx_PrevPos_Requiered = true;
-		phase_ssfx_ssr(); // [SSFX] - New SSR Phase
+		{ PIX_EVENT(phase_ssfx_ssr); phase_ssfx_ssr(); } // [SSFX] - New SSR Phase
 	}
 
 	// [SSFX] - Water SSR rendering
-	if (RImplementation.o.ssfx_water && !Device.m_SecondViewport.IsSVPFrame())
+	// Nothing samples the water SSR buffers when no water surface is in view: skip the clears, the copy and the two
+	// full-screen passes (blur, waves) in that case
+	if (RImplementation.o.ssfx_water && !Device.m_SecondViewport.IsSVPFrame() && !RImplementation.GMBase.RGraph.mapWater.empty())
 	{
 		PIX_EVENT(phase_ssfx_water);
 		FLOAT ColorRGBA[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
@@ -363,15 +406,15 @@ void CRenderTarget::phase_combine()
 		else
 			u_setrt(rt_ssfx_temp, 0, 0, 0);
 
-		float w = float(Device.dwWidth);
-		float h = float(Device.dwHeight);
+		float w = float(Device.dwRenderWidth);
+		float h = float(Device.dwRenderHeight);
 
 		// Render Scale
 		set_viewport_size(HW.pContext, w / ps_ssfx_water.x, h / ps_ssfx_water.x);
 
 		// Render Water SSR
 		RCache.set_xform_world(Fidentity);
-		RImplementation.r_dsgraph_render_water_ssr();
+		RImplementation.GMBase.r_dsgraph_render_water_ssr();
 
 		// Restore Viewport
 		set_viewport_size(HW.pContext, w, h);
@@ -401,7 +444,7 @@ void CRenderTarget::phase_combine()
 	{
 		PIX_EVENT(render_water);
 		RCache.set_xform_world(Fidentity);
-		RImplementation.r_dsgraph_render_water();
+		RImplementation.GMBase.r_dsgraph_render_water();
 	}
 
 	{
@@ -457,16 +500,16 @@ void CRenderTarget::phase_combine()
 
 	//	Igor: for volumetric lights
 	//	combine light volume here
-	if (RImplementation.o.ssfx_volumetric)
-	{
-		if (m_bHasActiveVolumetric || m_bHasActiveVolumetric_spot)
-			phase_combine_volumetric();
-	}
-	else
-	{
-		if (m_bHasActiveVolumetric)
-			phase_combine_volumetric();
-	}
+	// With the volumetrics held for after the upscaler (r4_upscaler_vol_late): their accumulation follows the
+	// scene behind them, and in the upscaler's history the beams became grids and the volumetric sun banded;
+	// drawn after reconstruction they stay smooth (brodrigz's upscaler-adjacent work). phase_upscale draws them,
+	// or here again when the frame turns out not to be upscaled after all.
+	const bool volumetric = RImplementation.o.ssfx_volumetric ?
+		m_bHasActiveVolumetric || m_bHasActiveVolumetric_spot : m_bHasActiveVolumetric;
+	const bool volumetricAfterUpscale =
+		volumetric && ps_r4_upscaler_vol_late && !Device.m_SecondViewport.IsSVPFrame() && upscale_in_scene();
+	if (!volumetricAfterUpscale && volumetric)
+		phase_combine_volumetric();
 
 	// Perform blooming filter and distortion if needed
 	RCache.set_Stencil(FALSE);
@@ -490,11 +533,13 @@ void CRenderTarget::phase_combine()
 	// Distortion filter
 	BOOL bDistort = RImplementation.o.distortion_enabled; // This can be modified
 	{
-		u32 count = RImplementation.mapDistort.size() + RImplementation.mapHUDDistort.size();
-		if ((count < 1 && !_menu_pp))
-		{
+		if ((
+			0 == RImplementation.GMBase.RGraph.mapStaticSorted.Distort.size() &&
+			0 == RImplementation.GMBase.RGraph.mapDynamicSorted.Distort.size() &&
+			0 == RImplementation.GMBase.RGraph.mapHUDSorted.Distort.size()
+			) && !_menu_pp
+		)		
 			bDistort = FALSE;
-		}
 		if (bDistort)
 		{
 			PIX_EVENT(render_distort_objects);
@@ -514,7 +559,7 @@ void CRenderTarget::phase_combine()
 			RCache.set_Stencil(FALSE);
 			RCache.set_ColorWriteEnable();
 			//CHK_DX(HW.pDevice->Clear	( 0L, NULL, D3DCLEAR_TARGET, color_rgba(127,127,0,127), 1.0f, 0L));
-			RImplementation.r_dsgraph_render_distort();
+			RImplementation.GMBase.r_dsgraph_render_distort();
 			if (g_pGamePersistent) g_pGamePersistent->OnRenderPPUI_PP(); // PP-UI
 		}
 	}
@@ -535,20 +580,36 @@ void CRenderTarget::phase_combine()
 	if (!_menu_pp)
 	{
 		if (ps_sunshafts_mode == R2SS_SCREEN_SPACE || ps_sunshafts_mode == R2SS_COMBINE_SUNSHAFTS)
+		{
+			PIX_EVENT(phase_sunshafts);
 			phase_sunshafts();
+		}
 	}
+
+	// From here to post_chain_end, passes that draw into rt_Color and copied it into rt_Generic_0 exchange them instead
+	post_chain_begin();
 
 	if (RImplementation.o.ssfx_fog && ps_ssfx_fog_scattering > 0)
 	{
+		PIX_EVENT(phase_ssfx_fog_scattering);
 		phase_ssfx_fog_scattering();
 	}
 
 	if (RImplementation.o.ssfx_motionblur && ps_ssfx_motionblur.y > 0)
 	{
+		PIX_EVENT(phase_ssfx_motion_blur);
 		phase_ssfx_motion_blur();
 	}
 
-	if (scope_3D_fake_enabled)
+	// With an upscaler the 3DSS lenses draw after it, at output resolution, magnifying the upscaled image
+	// (r4_upscaler_scope_late, phase_upscale): before it they magnified the render resolution scene, pixelated
+	extern int ps_r4_upscaler_scope_late;
+	m_lens_after_upscale = scope_3D_fake_enabled && m_upscale_in_scene && !Device.m_SecondViewport.IsSVPFrame() &&
+		ps_r4_upscaler_scope_late && rt_upscale_lens_src._get() && rt_upscale_lens_depth._get() && scope_lenses_draw_late();
+	if (!Device.m_SecondViewport.IsSVPFrame())
+		m_lens_before_upscale = scope_3D_fake_enabled && m_upscale_in_scene && !m_lens_after_upscale &&
+			!RImplementation.GMBase.RGraph.mapScopeHUDSorted.empty();
+	if (scope_3D_fake_enabled && !m_lens_after_upscale)
 	{
 		PIX_EVENT(phase_3DSSReticle);
 		phase_3DSSReticle(); // Redotix99: for 3D Shader Based Scopes
@@ -556,13 +617,16 @@ void CRenderTarget::phase_combine()
 
 	//Compute blur textures
 	if (!Device.m_SecondViewport.IsSVPFrame()) // Temp fix for blur buffer and SVP
+	{
+		PIX_EVENT(phase_blur);
 		phase_blur();
+	}
 
 	//Compute bloom (new)
 	if (RImplementation.o.ssfx_bloom)
 	{
 		if (!Device.m_SecondViewport.IsSVPFrame())
-			phase_ssfx_bloom();
+			{ PIX_EVENT(phase_ssfx_bloom); phase_ssfx_bloom(); }
 		else
 			HW.pContext->ClearRenderTargetView(rt_ssfx_bloom1->pRT, ColorRGBA);
 	}
@@ -573,58 +637,42 @@ void CRenderTarget::phase_combine()
 	}
 	
 	if (ps_r2_ls_flags.test(R2FLAG_DOF))
-	{	
+	{
+		PIX_EVENT(phase_dof);
 		phase_dof();
 	}
 
-	phase_lut();	
-
-	if(ps_r2_mask_control.x > 0)
 	{
-		{
-			PIX_EVENT(phase_gasmask_dudv);
-			phase_gasmask_dudv();
-		}
-		if (ps_r2_drops_control.x > 0)
-		{
-			PIX_EVENT(phase_gasmask_drops);
-			phase_gasmask_drops();
-		}
+		PIX_EVENT(phase_lut);
+		phase_lut();
 	}
 
-	if(ps_r2_nightvision > 0)
-	{
-		PIX_EVENT(phase_nightvision);
-		phase_nightvision();
-	}
+	// With an upscaler gas mask, night vision and shader scopes run after it, at output resolution (phase_upscale): its
+	// history smeared their per-frame noise, and the dim, blurred night vision image left trails behind moving things,
+	// held items most
+	m_overlays_after_upscale = m_upscale_in_scene && !Device.m_SecondViewport.IsSVPFrame() && ps_r4_upscaler_late_overlays;
+	m_volumetric_after_upscale = volumetric && m_upscale_in_scene && !Device.m_SecondViewport.IsSVPFrame() && ps_r4_upscaler_vol_late;
+	m_fx_after_upscale = m_upscale_in_scene && !Device.m_SecondViewport.IsSVPFrame() && ps_r4_upscaler_fx_late;
 
-	//--DSR-- HeatVision_start
-	if (ps_r2_heatvision > 0)
+	if(ps_r2_mask_control.x > 0 && !m_overlays_after_upscale)
 	{
-		PIX_EVENT(phase_heatvision);
-		phase_heatvision();
-	}
+		{ PIX_EVENT(phase_nightvision); phase_nightvision(); }
 	//--DSR-- HeatVision_end
 
-	if (scope_fake_enabled)
+	if (scope_fake_enabled && !m_overlays_after_upscale)
 	{
 		PIX_EVENT(phase_fakescope);
 		phase_fakescope(); //crookr
 	}
 
-    //SMAA
-	if (ps_smaa_quality)
-	{
-        PIX_EVENT(SMAA);
-        phase_smaa();
-        RCache.set_Stencil(FALSE);
-    }
-
-	if (RImplementation.o.ssfx_taa && ps_ssfx_taa.x > 0)
+    //SMAA, the upscaler does its own anti-aliasing (3D scope frames are not upscaled, keep SMAA there)
+	if (ps_smaa_quality && !(m_upscale_in_scene && !Device.m_SecondViewport.IsSVPFrame()))
 	{
 		PIX_EVENT(phase_ssfx_taa);
 		phase_ssfx_taa();
 	}
+
+	post_chain_end();
 
 	if (ssfx_PrevPos_Requiered)
 	{
@@ -644,21 +692,27 @@ void CRenderTarget::phase_combine()
 	if (RImplementation.o.dx10_msaa)
 	{
 		if (PP_Complex) u_setrt(rt_Generic, 0, 0, HW.pBaseZB); // LDR RT
-		else u_setrt(Device.dwWidth, Device.dwHeight, HW.pBaseRT,NULL,NULL, HW.pBaseZB);
+		else u_setrt(Device.dwRenderWidth, Device.dwRenderHeight, HW.pBaseRT,NULL,NULL, HW.pBaseZB);
 	}
 	else
 	{
 		if (PP_Complex) u_setrt(rt_Color, 0, 0, HW.pBaseZB); // LDR RT
-		else u_setrt(Device.dwWidth, Device.dwHeight, HW.pBaseRT,NULL,NULL, HW.pBaseZB);
+		else u_setrt(Device.dwRenderWidth, Device.dwRenderHeight, HW.pBaseRT,NULL,NULL, HW.pBaseZB);
 	}
-	//. u_setrt				( Device.dwWidth,Device.dwHeight,HW.pBaseRT,NULL,NULL,HW.pBaseZB);
+	//. u_setrt				( Device.dwRenderWidth,Device.dwRenderHeight,HW.pBaseRT,NULL,NULL,HW.pBaseZB);
 	RCache.set_CullMode(CULL_NONE);
 	RCache.set_Stencil(FALSE);
 
+	// HDR output's scene highlights: combine_2 also writes the scene's brightness, when its shader is neXt-Ray's patch
+	// of the known version (the one with that output) and not the edge AA variant
+	const bool hdr_scene = RImplementation.o.nextray_hdr_scene && !ps_r2_ls_flags.test(R2FLAG_AA) &&
+		shader_patches::in_use().count("r3\\combine_2_naa.ps");
+	if (hdr_scene)
+		RCache.set_RT(rt_nextray_hdr_scene->pRT, 1);
 
 	if (1)
 	{
-		PIX_EVENT(combine_2);
+		PIX_EVENT_C(combine_2, dx10_marker_combine);
 		// 
 		struct v_aa
 		{
@@ -672,8 +726,8 @@ void CRenderTarget::phase_combine()
 			Fvector4 uv6;
 		};
 
-		float _w = float(Device.dwWidth);
-		float _h = float(Device.dwHeight);
+		float _w = float(Device.dwRenderWidth);
+		float _h = float(Device.dwRenderHeight);
 		float ddw = 1.f / _w;
 		float ddh = 1.f / _h;
 		p0.set(.5f / _w, .5f / _h);
@@ -762,18 +816,20 @@ void CRenderTarget::phase_combine()
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	}
 	RCache.set_Stencil(FALSE);
+	if (hdr_scene)
+		RCache.set_RT(NULL, 1); // the flares that follow write the color only
 
 	if (RImplementation.o.dx11_hdr10) {
 		// TODO: we should be able to avoid a copy if both are enabled
 		if (ps_r4_hdr10_bloom_on) {
 			PIX_EVENT(phase_hdr10_bloom);
 			HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_get(), rt_Color->pTexture->surface_get());
-			phase_hdr10_bloom(); // samples from rt_Generic_0, writes to rt_Color
+			{ PIX_EVENT(phase_hdr10_bloom); phase_hdr10_bloom(); } // samples from rt_Generic_0, writes to rt_Color
 		}
 		if (ps_r4_hdr10_flare_on) {
 			PIX_EVENT(phase_hdr10_lens_flare);
 			HW.pContext->CopyResource(rt_Generic_0->pTexture->surface_get(), rt_Color->pTexture->surface_get());
-			phase_hdr10_lens_flare(); // samples from rt_Generic_0, writes to rt_Color
+			{ PIX_EVENT(phase_hdr10_lens_flare); phase_hdr10_lens_flare(); } // samples from rt_Generic_0, writes to rt_Color
 		}
 	}
 
@@ -785,19 +841,63 @@ void CRenderTarget::phase_combine()
 		g_pGamePersistent->Environment().RenderFlares(); // lens-flares
 	}
 
+#ifdef USE_DX12
+	// Variable rate shading: the next frame's shading rates from this frame (r4_vrs)
+	vrs::build(this);
+#endif
+
+	// Upscaler (DLSS / FSR): upscale rt_Color to output resolution, everything after this runs at output resolution
+	phase_upscale();
+
 	//	PP-if required
 	if (PP_Complex)
 	{
-		PIX_EVENT(phase_pp);
+		PIX_EVENT_C(phase_pp, dx10_marker_post);
 		phase_pp();
 	}
+
+#ifdef USE_DX12
+	// HDR output's scene highlights: the frame before the UI kept, Present raises the pixels the UI leaves as they are
+	if (hdr_scene)
+	{
+		if (dx12::Texture2D* pre_ui = HW.pDevice->HdrPreUiTarget())
+		{
+			PIX_EVENT(hdr_scene_pre_ui);
+			HW.pContext->CopyResource(pre_ui, HW.pDevice->BackBufferAlias());
+			HW.pContext->SetHdrScene(rt_nextray_hdr_scene->pSurface);
+		}
+	}
+#endif
+
+#ifdef USE_DX12
+	// FSR frame generation: the image before the UI (the UI is told apart by comparing with the presented one) and
+	// this frame's interpolation inputs
+	if (framegen::g_pending_ready)
+	{
+		framegen::g_pending_ready = false;
+		dx12::Texture2D* bb = HW.pDevice->BackBufferAlias();
+		framegen::FrameParams f = framegen::g_pending;
+		f.display_w = bb ? bb->m_width : 0;
+		f.display_h = bb ? bb->m_height : 0;
+		f.hudless = framegen::hudless_target(f.display_w, f.display_h);
+		if (f.hudless)
+		{
+			PIX_EVENT(framegen_prepare);
+			if (HW.pDevice->HdrOutput())
+				HW.pContext->ConvertOutput(f.hudless); // as Present converts the frame
+			else
+				HW.pContext->CopyResource(f.hudless, bb);
+			framegen::frame(f);
+		}
+	}
+#endif
 
 	//	Re-adapt luminance
 	RCache.set_Stencil(FALSE);
 
 	//*** exposure-pipeline-clear
 	{
-		std::swap(rt_LUM_pool[gpu_id * 2 + 0], rt_LUM_pool[gpu_id * 2 + 1]);
+		std::swap(rt_LUM_pool[0], rt_LUM_pool[1]);
 		t_LUM_src->surface_set(NULL);
 		t_LUM_dest->surface_set(NULL);
 	}
@@ -841,8 +941,8 @@ void CRenderTarget::phase_combine()
 	/*
 	if (0)		{
 		u32		C					= color_rgba	(255,255,255,255);
-		float	_w					= float(Device.dwWidth)/3;
-		float	_h					= float(Device.dwHeight)/3;
+		float	_w					= float(Device.dwRenderWidth)/3;
+		float	_h					= float(Device.dwRenderHeight)/3;
 
 		// draw light-spheres
 #ifdef DEBUG
@@ -923,24 +1023,12 @@ void CRenderTarget::phase_wallmarks()
 }
 
 void CRenderTarget::phase_combine_volumetric()
-{
-	PIX_EVENT(phase_combine_volumetric);
-	u32 Offset = 0;
-	//Fvector2	p0,p1;
-
-	//	TODO: DX10: Remove half pixel offset here
-
-	//u_setrt(rt_Generic_0,0,0,HW.pBaseZB );			// LDR RT
-	if (!RImplementation.o.dx10_msaa)
-		u_setrt(rt_Generic_0, rt_Generic_1, 0, HW.pBaseZB);
-	else
-		u_setrt(rt_Generic_0_r, rt_Generic_1_r, 0, RImplementation.Target->rt_MSAADepth->pZRT);
 	//	Sets limits to both render targets
 	RCache.set_ColorWriteEnable(D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
 	{
 		// Fill VB
-		//float scale_X = float(Device.dwWidth) / float(TEX_jitter);
-		//float scale_Y = float(Device.dwHeight) / float(TEX_jitter);
+		//float scale_X = float(Device.dwRenderWidth) / float(TEX_jitter);
+		//float scale_Y = float(Device.dwRenderHeight) / float(TEX_jitter);
 
 		// Fill vertex buffer
 		FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
@@ -957,4 +1045,97 @@ void CRenderTarget::phase_combine_volumetric()
 		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
 	}
 	RCache.set_ColorWriteEnable();
+}
+
+// Gas mask, night vision and shader scopes held back for the upscaler (phase_combine), in the same order
+void CRenderTarget::phase_screen_overlays()
+{
+	if (ps_r2_mask_control.x > 0)
+	{
+		phase_gasmask_dudv();
+		if (ps_r2_drops_control.x > 0)
+			phase_gasmask_drops();
+	}
+	if (ps_r2_nightvision > 0)
+		phase_nightvision();
+	if (scope_fake_enabled)
+		phase_fakescope(); //crookr
+}
+
+// The same over the upscaled image. Their shaders read the scene image as s_image (rt_Generic_0): pointed at the
+// upscaled image for these passes. Device.dwRenderWidth stays at render resolution until upscale_end_scene, so
+// screen_res and their reads of render resolution buffers (position, blur) stay as before the upscaler
+void CRenderTarget::phase_screen_overlays_upscaled()
+{
+	if (!(ps_r2_mask_control.x > 0) && !(ps_r2_nightvision > 0) && !scope_fake_enabled)
+		return;
+	ID3DBaseTexture* own = rt_Generic_0->pTexture->surface_get();
+	rt_Generic_0->pTexture->surface_set(rt_upscale_output->pSurface);
+	m_overlay_target = &rt_upscale_overlay;
+	set_viewport_size(HW.pContext, float(m_upscale_output_w), float(m_upscale_output_h));
+
+	// Night vision samples blur buffers of the scene (s_blur_2/4/8). Built again here from the upscaled image, at output
+	// resolution: the quads stay in render pixels (screen_res) and the output-sized viewport scales them, so the blur
+	// covers the same part of the screen as before, from a sharper image (r4_upscaler_nvg_blur)
+	extern int ps_r4_upscaler_nvg_blur;
+	extern int ps_r4_upscaler_nvg_res;
+	const bool nvg_blur = ps_r2_nightvision > 0 && ps_r4_upscaler_nvg_blur && !Device.m_SecondViewport.IsSVPFrame() &&
+		upscale_blur_targets();
+
+	// Night vision sized as without an upscaler (r4_upscaler_nvg_res): its shaders size their grain, scan lines and
+	// blur in pixels of screen_res, and the blur buffers' kernels are in theirs; at render resolution those came out
+	// larger by the upscale ratio (twice in performance mode: coarse grain and a far blurrier image, plain on a small
+	// screen). So these passes run with the render size set to the output's, and the position buffer the shaders
+	// read by pixel (screen_res) is one stretched to the output's size
+	const u32 render_w = Device.dwRenderWidth, render_h = Device.dwRenderHeight;
+	const bool out_res = nvg_blur && ps_r4_upscaler_nvg_res && !RImplementation.o.dx10_msaa &&
+		(m_upscale_output_w != render_w || m_upscale_output_h != render_h) && upscale_position_target();
+	if (out_res)
+	{
+		PIX_EVENT(position_upscaled);
+		u32 Offset = 0;
+		const float w = float(render_w), h = float(render_h);
+		u_setrt(m_position_out, nullptr, nullptr, nullptr);
+		set_viewport_size(HW.pContext, float(m_upscale_output_w), float(m_upscale_output_h));
+		RCache.set_CullMode(CULL_NONE);
+		RCache.set_Stencil(FALSE);
+		FVF::TL* pv = (FVF::TL*)RCache.Vertex.Lock(4, g_combine->vb_stride, Offset);
+		pv->set(0, h, EPS_S, 1.f, 0, 0.f, 1.f); pv++;
+		pv->set(0, 0, EPS_S, 1.f, 0, 0.f, 0.f); pv++;
+		pv->set(w, h, EPS_S, 1.f, 0, 1.f, 1.f); pv++;
+		pv->set(w, 0, EPS_S, 1.f, 0, 1.f, 0.f); pv++;
+		RCache.Vertex.Unlock(4, g_combine->vb_stride);
+		RCache.set_Element(s_nightvision->E[4]);
+		RCache.set_Geometry(g_combine);
+		RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+
+		swap_position_target();
+		Device.dwRenderWidth = m_upscale_output_w;
+		Device.dwRenderHeight = m_upscale_output_h;
+		RCache.constants_epoch++; // per-frame constants (screen_res...) again, at the output's size
+	}
+
+	if (nvg_blur)
+	{
+		swap_blur_targets();
+		PIX_EVENT(phase_blur_upscaled);
+		phase_blur();
+	}
+
+	phase_screen_overlays();
+
+	if (nvg_blur)
+		swap_blur_targets();
+
+	if (out_res)
+	{
+		swap_position_target();
+		Device.dwRenderWidth = render_w;
+		Device.dwRenderHeight = render_h;
+		RCache.constants_epoch++;
+	}
+
+	m_overlay_target = nullptr;
+	rt_Generic_0->pTexture->surface_set(own);
+	_RELEASE(own);
 }

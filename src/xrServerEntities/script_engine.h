@@ -9,10 +9,20 @@
 #pragma once
 
 #include "script_storage.h"
+#include <unordered_set>
+#include <string_view>
 #include "script_export_space.h"
 #include "script_space_forward.h"
 #include "associative_vector.h"
 #include "script_storage.h"
+
+#define USE_LUA_FUNCTOR_CACHE
+
+#ifdef USE_LUA_FUNCTOR_CACHE
+#include <typeinfo>
+#include <luabind/luabind.hpp>
+#include <_global_functions.h>
+#endif
 
 //AVO: lua re-org
 #include "lua.hpp"
@@ -70,11 +80,57 @@ protected:
 #endif // #ifdef USE_DEBUGGER
 
 private:
-	string128 m_last_no_file;
-	u32 m_last_no_file_length;
+	// Names of global lookups that missed and have no script file ($game_scripts$<name>.script). Every global
+	// that doesn't exist goes through auto_load; with only the last name kept, ~40 different names per frame
+	// (callback names, mods' optional globals) went to the file system each time. Valid while no file is added
+	// to the file index (FS.files_added()); the names are kept in m_no_file_storage
+	xr_deque<xr_string> m_no_file_storage;
+	std::unordered_set<std::string_view> m_no_files;
+	u32 m_no_files_fs_added;
+
+#ifdef USE_LUA_FUNCTOR_CACHE
+
+	// Functor cache
+	struct FunctorCacheKey
+	{
+		xr_string function_name;
+		size_t result_type_hash;
+		
+		bool operator<(const FunctorCacheKey& other) const
+		{
+			int name_cmp = xr_strcmp(function_name.c_str(), other.function_name.c_str());
+			if (name_cmp != 0)
+				return name_cmp < 0;
+			return result_type_hash < other.result_type_hash;
+		}
+
+		bool operator==(const FunctorCacheKey& other) const
+		{
+			return result_type_hash == other.result_type_hash && function_name == other.function_name;
+		}
+	};
+
+	struct FunctorCacheKeyHash
+	{
+		size_t operator()(const FunctorCacheKey& s) const noexcept
+		{
+			size_t h1 = xr_hash<std::string_view>()(s.function_name.c_str());
+			size_t h2 = s.result_type_hash;
+			return hash_combine(0, h1, h2);
+		}
+	};
+	
+	typedef xr_unordered_map<FunctorCacheKey, ::luabind::object, FunctorCacheKeyHash> FunctorCache;
+	FunctorCache m_functor_cache;
+
+public:
+	bool m_cache_valid;
+	void invalidate_functor_cache();
+#endif
 
 	bool no_file_exists(LPCSTR file_name, u32 string_length);
 	void add_no_file(LPCSTR file_name, u32 string_length);
+	void clear_no_files();
 
 public:
 	CScriptEngine();

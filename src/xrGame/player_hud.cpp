@@ -340,6 +340,10 @@ void attachable_hud_item::setup_firedeps(firedeps& fd)
 
 	if (m_measures.m_prop_flags.test(hud_item_measures::e_shell_point))
 	{
+		if (m_measures.m_shell_bone == BI_NONE)
+		{
+			return;
+		}
 		Fmatrix& fire_mat = m_model->LL_GetTransform(m_measures.m_shell_bone);
 		fire_mat.transform_tiny(fd.vLastSP, m_parent->m_adjust_mode ? m_parent->m_adjust_firepoint_shell[1][1] : m_measures.m_shell_point_offset);
 		m_item_transform.transform_tiny(fd.vLastSP);
@@ -352,21 +356,17 @@ bool attachable_hud_item::need_renderable()
 	return m_parent_hud_item->need_renderable();
 }
 
-void attachable_hud_item::render()
+void attachable_hud_item::render(IDSGraphManager* DM)
 {
 	m_parent_hud_item->render_hud_mode();
-
 	if (m_parent_hud_item->m_instance_holder_hud && !m_parent_hud_item->m_instance_holder_hud->ModelInstanceMultirender()) return;
-
-	::Render->set_Transform(&m_item_transform);
-	::Render->add_Visual(m_model->dcast_RenderVisual());
-
+	DM->add_Dynamic(m_model->dcast_RenderVisual(), &m_item_transform);
 	if (!m_parent_hud_item->has_object()) return;
 
 		for (auto& pair : *m_parent_hud_item->object().GetAttachments())
 		{
 			if (pair.second->GetType() == eSA_HUD)
-			pair.second->renderable_Render();
+			pair.second->renderable_Render(DM);
 	}
 }
 
@@ -627,6 +627,12 @@ void attachable_hud_item::load(const shared_str& sect_name)
 	::Render->hud_loading = false;
 	R_ASSERT2(visual, make_string("could not create model %s, section %s", visual_name, sect_name.c_str()));
 	m_model = smart_cast<IKinematics*>(visual);
+    if (m_model)
+    {
+        IRenderVisual* pVisual = m_model->dcast_RenderVisual();
+        if (pVisual)
+            pVisual->MarkIgnoreOptimization(TRUE);
+    }    
 
 	m_attach_place_idx = pSettings->r_u16(sect_name, "attach_place_idx");
 	m_measures.load(sect_name, m_model);
@@ -659,6 +665,30 @@ player_hud_motion* attachable_hud_item::find_motion(const shared_str& anm_name)
 	return anm;
 }
 
+// The cycles of a motion playing on a model at another speed
+static void set_cycle_speed(IKinematicsAnimated* ka, const MotionID& mid, float speed)
+{
+	if (!ka || !mid.valid())
+		return;
+	for (u16 part = 0, parts = ka->partitions().count(); part < parts; ++part)
+		for (u32 i = 0, n = ka->LL_PartBlendsCount(part); i < n; ++i)
+		{
+			CBlend* B = ka->LL_PartBlend(part, i);
+			if (B && B->motionID == mid && B->blend_state() != CBlend::eFalloff)
+				B->speed = speed;
+		}
+}
+
+void attachable_hud_item::update_moving_speed(float rate)
+{
+	if (m_moving_speed <= 0.f)
+		return;
+	const float speed = m_moving_speed * rate;
+	set_cycle_speed(m_parent->m_model, m_moving_mid, speed);
+	set_cycle_speed(m_parent->m_model_2, m_moving_mid, speed);
+	set_cycle_speed(m_model ? m_model->dcast_PKinematicsAnimated() : nullptr, m_moving_mid2, speed);
+}
+
 u32 attachable_hud_item::anim_play(const shared_str& anm_name_b, BOOL bMixIn, const CMotionDef*& md, u8& rnd_idx,
                                    float& speed, bool bMixIn2)
 {
@@ -672,6 +702,10 @@ u32 attachable_hud_item::anim_play(const shared_str& anm_name_b, BOOL bMixIn, co
 	if (m_attach_place_idx != SCOPE_ATTACH_IDX) {
 		ret = g_player_hud->anim_play(m_attach_place_idx, M.mid, bMixIn, md, speed);
 	}
+
+	m_moving_speed = strstr(anm_name_b.c_str(), "idle_moving") ? speed : 0.f;
+	m_moving_mid = M.mid;
+	m_moving_mid2 = MotionID();
 
 	if (m_model->dcast_PKinematicsAnimated())
 	{
@@ -703,6 +737,7 @@ u32 attachable_hud_item::anim_play(const shared_str& anm_name_b, BOOL bMixIn, co
 		u16 pc = ka->partitions().count();
 		for (u16 pid = 0; pid < pc; ++pid)
 			CBlend* B = ka->PlayCycle(pid, M2, (!!bMixIn && bMixIn2), 0, 0, 0, speed);
+		m_moving_mid2 = M2;
 
 		m_model->CalculateBones_Invalidate();
 	}
@@ -897,6 +932,20 @@ void player_hud::load(const shared_str& player_hud_sect, bool force)
 	force_hands_bone_parts = true;
 	m_model = smart_cast<IKinematicsAnimated*>(::Render->model_Create(model_name.c_str()));
 	m_model_2 = smart_cast<IKinematicsAnimated*>(::Render->model_Create(pSettings->line_exist(player_hud_sect, "visual_2") ? pSettings->r_string(player_hud_sect, "visual_2") : model_name.c_str()));
+
+    if (m_model)
+    {
+        IRenderVisual* pVisual = m_model->dcast_RenderVisual();
+        if (pVisual)
+            pVisual->MarkIgnoreOptimization(TRUE);
+    }
+    if (m_model_2)
+    {
+        IRenderVisual* pVisual = m_model_2->dcast_RenderVisual();
+        if (pVisual)
+            pVisual->MarkIgnoreOptimization(TRUE);
+    }
+
 	bool b_reload = (m_attached_items[0] != nullptr || m_attached_items[1] != nullptr);
 	force_hands_bone_parts = false;
 	::Render->hud_loading = false;
@@ -1310,31 +1359,28 @@ void player_hud::finalize_hands_ik()
 	solve_hand_ik(1);
 }
 
-void player_hud::render_hud()
+void player_hud::render_hud(IDSGraphManager* DM)
 {
 	bool b_r0 = ((m_attached_items[0] && m_attached_items[0]->need_renderable()) || script_anim_part == 0 || script_anim_part == 2);
 	bool b_r1 = ((m_attached_items[1] && m_attached_items[1]->need_renderable()) || script_anim_part == 1 || script_anim_part == 2);
 
 	if (!b_r0 && !b_r1) return;
 
-	::Render->set_Transform(&m_transform);
-	::Render->add_Visual(m_model->dcast_RenderVisual());
-	::Render->set_Transform(&m_transform_2);
-	::Render->add_Visual(m_model_2->dcast_RenderVisual());
+	DM->add_Dynamic(m_model->dcast_RenderVisual(), &m_transform);
+	DM->add_Dynamic(m_model_2->dcast_RenderVisual(), &m_transform_2);
 
 	if (m_attached_items[0])
-		m_attached_items[0]->render();
+		m_attached_items[0]->render(DM);
 
 	if (m_attached_items[1])
-		m_attached_items[1]->render();
+		m_attached_items[1]->render(DM);
 
 	if (m_attached_items[SCOPE_ATTACH_IDX])
-		m_attached_items[SCOPE_ATTACH_IDX]->render();
+		m_attached_items[SCOPE_ATTACH_IDX]->render(DM);
 
 	if (script_anim_item_model)
 	{
-		::Render->set_Transform(&m_item_pos);
-		::Render->add_Visual(script_anim_item_model->dcast_RenderVisual());
+		DM->add_Dynamic(script_anim_item_model->dcast_RenderVisual(), &m_item_pos);
 	}
 
 	auto& actor_hud_attachments = *g_actor->GetAttachments();
@@ -1343,7 +1389,7 @@ void player_hud::render_hud()
 			script_attachment* att = pair.second;
 
 			if (att->GetType() == eSA_HUD)
-            att->renderable_Render();
+            att->renderable_Render(DM);
 	}
 }
 
@@ -1399,7 +1445,7 @@ u32 player_hud::motion_length(const MotionID& M, const CMotionDef*& md, float sp
 {
 	md = m_model->LL_GetMotionDef(M);
 	VERIFY(md);
-	if (ignore_stop_at_end || md->flags & esmStopAtEnd)
+	if (md != nullptr && (ignore_stop_at_end || md->flags & esmStopAtEnd))
 	{
 		CMotion* motion = m_model->LL_GetRootMotion(M);
 		return iFloor(0.5f + 1000.f * motion->GetLength() / (md->Dequantize(md->speed) * speed));
@@ -1670,6 +1716,12 @@ void player_hud::update(const Fmatrix& cam_trans)
 	need_blend[0] = ((script_anim_part == 0 || script_anim_part == 2) || (m_attached_items[0] && m_attached_items[0]->m_parent_hud_item->NeedBlendAnm()));
 	need_blend[1] = ((script_anim_part == 1 || script_anim_part == 2) || (m_attached_items[1] && m_attached_items[1]->m_parent_hud_item->NeedBlendAnm()));
 
+	// Gamepad: the walk's and run's layers and animations at the pace of the stick's speed (1 with keys)
+	const float move_rate = Actor() ? Actor()->PadMoveAnimRate() : 1.f;
+	for (u8 i = 0; i < 2; ++i)
+		if (m_attached_items[i])
+			m_attached_items[i]->update_moving_speed(move_rate);
+
 	for (movement_layer* anm : m_movement_layers)
 	{
 		if (!anm || !anm->anm || (!anm->active && anm->blend_amount[0] == 0.f && anm->blend_amount[1] == 0.f))
@@ -1712,7 +1764,9 @@ void player_hud::update(const Fmatrix& cam_trans)
 			continue;
 		}
 
-		anm->anm->Update(Device.fTimeDelta);
+		const bool moving = anm != m_movement_layers[eIdle] && anm != m_movement_layers[eAimIdle] &&
+			anm != m_movement_layers[eSprint];
+		anm->anm->Update(Device.fTimeDelta * (moving ? move_rate : 1.f));
 
 		if (anm->blend_amount[0] == anm->blend_amount[1])
 		{

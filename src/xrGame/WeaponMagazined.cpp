@@ -1,8 +1,8 @@
 #include "pch_script.h"
+#include "gamepad.h"
 
 #include "WeaponMagazined.h"
 #include "actor.h"
-#include "ParticlesObject.h"
 #include "Scope.h"
 #include "Silencer.h"
 #include "GrenadeLauncher.h"
@@ -12,6 +12,7 @@
 #include "ActorEffector.h"
 #include "EffectorZoomInertion.h"
 #include "xr_level_controller.h"
+#include "Actor_Flags.h"
 #include "UIGameCustom.h"
 #include "object_broker.h"
 #include "string_table.h"
@@ -71,7 +72,7 @@ CWeaponMagazined::~CWeaponMagazined()
 	}
 
 	// sounds
-	Device.remove_from_seq_parallel(fastdelegate::FastDelegate0<>(this, &CWeaponMagazined::UpdateSoundsPositions));
+	Device.remove_from_seq_parallel(xr_make_delegate(this, &CWeaponMagazined::UpdateSoundsPositions));
 }
 
 void CWeaponMagazined::net_Destroy()
@@ -661,6 +662,7 @@ void CWeaponMagazined::on_b_hud_detach()
 extern ENGINE_API BOOL g_bootComplete;
 void CWeaponMagazined::UpdateCL()
 {
+	PROF_EVENT(PROF_CAT(GameLogic));
 	inherited::UpdateCL();
 	float dt = Device.fTimeDelta;
 
@@ -714,7 +716,7 @@ void CWeaponMagazined::UpdateSounds()
 	{
 		// Force update of fire dependencies and then put into second thread, fixes flickering limbs
 		get_LastFP();
-		Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(this, &CWeaponMagazined::UpdateSoundsPositions));
+		Device.seqParallel.push_back(xr_make_delegate(this, &CWeaponMagazined::UpdateSoundsPositions));
 	}
 	else
 	{
@@ -900,6 +902,8 @@ void CWeaponMagazined::OnShot()
 
 	// Camera
 	AddShotEffector();
+	if (ParentIsActor())
+		gamepad_rumble(0.12f, 0.35f, 0.07f);
 
 	// Animation
 	PlayAnimShoot();
@@ -975,9 +979,22 @@ void CWeaponMagazined::OnAnimationEnd(u32 state)
                 ReloadMagazine();
 
             // demonized: If wpn fire button is held, initiate auto firing when reload is done
-            if (Actor() && H_Parent() == Actor() && pInput->iGetAsyncKeyState(get_action_dik(kWPN_FIRE)))
-                m_pendingShot = true;
+            if (Actor() && H_Parent() == Actor())
+            {
+                if (const int held = action_key_held(kWPN_FIRE))
+                {
+                    // Logged: firing on its own after a reload (a key's state left held) shows the key
+                    LPCSTR name = dik_to_keyname(held, false);
+                    Msg("* Reload done, fire held by %s (%d): firing", name ? name : "?", held);
+                    m_pendingShot = true;
+                }
+            }
             SwitchState(eIdle);
+            // Aim held through the reload (aim by holding, AF_AIM_TOGGLE off): aiming again, its press came while
+            // reloading and was ignored
+            if (Actor() && H_Parent() == Actor() && !psActorFlags.test(AF_AIM_TOGGLE) && !IsZoomed() &&
+                is_action_key_held(kWPN_ZOOM))
+                Action(kWPN_ZOOM, CMD_START);
         }
 		break; // End of reload animation
 	case eHiding: SwitchState(eHidden);

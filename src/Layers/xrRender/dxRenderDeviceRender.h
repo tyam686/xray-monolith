@@ -61,6 +61,13 @@ public:
 
 	//	Device state
 	virtual DeviceState GetDeviceState();
+	virtual void WaitFrame(bool game_frame);
+	virtual bool LowLatencyActive();
+	virtual void LowLatencyFrameBegin();
+	virtual void LowLatencyRenderBegin();
+	virtual void LowLatencyPresentBegin();
+	virtual void LowLatencyPresentEnd(bool presented);
+	virtual void LowLatencyDeviceDestroyed();
 	virtual BOOL GetForceGPU_REF();
 	virtual u32 GetCacheStatPolys();
 	virtual void Begin();

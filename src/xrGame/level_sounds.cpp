@@ -242,6 +242,8 @@ void CLevelSoundManager::Unload()
 
 void CLevelSoundManager::Update()
 {
+	PROF_EVENT("CLevelSoundManager::Update", PROF_CAT(Audio));
+	mt_timed_sum t(mt_t_level_sounds);
 	if (Device.Paused()) return;
 	if (Device.dwPrecacheFrame != 0) return;
 	// static sounds

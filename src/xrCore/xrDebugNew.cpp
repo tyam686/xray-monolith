@@ -44,6 +44,7 @@ static BOOL bException = FALSE;
 #endif
 
 #include <dbghelp.h> // MiniDump flags
+#include "crash_report.h"
 
 #ifdef USE_BUG_TRAP
 # include <BugTrap/source/BugTrap.h> // for BugTrap functionality
@@ -193,7 +194,7 @@ void xrDebug::gather_info(const char* expression, const char* description, const
 			if (shared_str_initialized)
 			{
 				Msg("%s", assertion_info);
-				FlushLog();
+				xrLogger::FlushLog();
 			}
 			buffer = assertion_info;
 			endline = "\r\n";
@@ -230,7 +231,7 @@ void xrDebug::gather_info(const char* expression, const char* description, const
 		//        }
 
 		if (shared_str_initialized)
-			FlushLog();
+			xrLogger::FlushLog();
 
 		os_clipboard::copy_to_clipboard(assertion_info);
 	}
@@ -238,13 +239,16 @@ void xrDebug::gather_info(const char* expression, const char* description, const
 
 void xrDebug::do_exit(const std::string& message)
 {
-	FlushLog();
+	xrLogger::FlushLog();
 	MessageBox(NULL, message.c_str(), "Error", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
 	TerminateProcess(GetCurrentProcess(), 1);
 }
 
 #ifdef NO_BUG_TRAP
 //AVO: simplified function
+// The fatal error being reported (xrDebug::backend's text), for an exception while it's reported: the report names it
+static const char* s_fatal_in_progress = nullptr;
+
 void xrDebug::backend(const char* expression, const char* description, const char* argument0, const char* argument1,
                       const char* file, int line, const char* function, bool& ignore_always)
 {
@@ -260,6 +264,8 @@ void xrDebug::backend(const char* expression, const char* description, const cha
 	CS.Enter();
 
 	string4096 assertion_info;
+	assertion_info[0] = 0;
+	s_fatal_in_progress = assertion_info;
 
 	gather_info(expression, description, argument0, argument1, file, line, function, assertion_info,
 	            sizeof(assertion_info));
@@ -272,7 +278,16 @@ void xrDebug::backend(const char* expression, const char* description, const cha
 	if (handler)
 		handler();
 
-	FlushLog();
+	xrLogger::FlushLog();
+
+	// The report: the cause, both stacks, the log's end (the log itself is overwritten at the next start)
+	if (shared_str_initialized)
+	{
+		LPCSTR report = crash_report::write(assertion_info, nullptr);
+		if (report[0])
+			buffer += xr_sprintf(buffer, sizeof(assertion_info) - u32(buffer - &assertion_info[0]),
+			                     "%sCrash report: %s%s", endline, report, endline);
+	}
 
     if (IsDebuggerPresent())
         DebugBreak();
@@ -498,7 +513,7 @@ void __cdecl xrDebug::fatal(const char* file, int line, const char* function, co
 	backend(nullptr, "fatal error", buffer, 0, file, line, function, ignore_always);
 }
 
-typedef void (*full_memory_stats_callback_type)();
+typedef void (*full_memory_stats_callback_type)(bool);
 XRCORE_API full_memory_stats_callback_type g_full_memory_stats_callback = 0;
 
 int out_of_memory_handler(size_t size)
@@ -506,17 +521,19 @@ int out_of_memory_handler(size_t size)
 	Msg("* [x-ray]: OOM requesting %lld bytes", size);
 
 	if (g_full_memory_stats_callback)
-		g_full_memory_stats_callback();
+		g_full_memory_stats_callback(true);
 	else
 	{
 		Memory.mem_compact();
 		size_t process_heap = Memory.mem_usage();
         u32 eco_strings_count = 0;
-		int eco_strings = (int)g_pStringContainer->stat_economy(eco_strings_count);
-		int eco_smem = (int)g_pSharedMemoryContainer->stat_economy();
+        u32 eco_strings_unique_count = 0;
+		int eco_strings = (int)g_pStringContainer->stat_economy(eco_strings_count, eco_strings_unique_count);
+		size_t smem_usage = 0;
+		s64 eco_smem = g_pSharedMemoryContainer->stat_economy(&smem_usage);
 		Msg("* [x-ray]: process heap[%llu K]", process_heap / 1024);
-		Msg("* [x-ray]: strings: memory[%ld K], count[%lu]", eco_strings / 1024, eco_strings_count);
-		Msg("* [x-ray]: shared: memory[%ld K]", eco_smem);
+		Msg("* [x-ray]: strings: memory[%ld K], count[%lu], unique[%lu]", eco_strings / 1024, eco_strings_count, eco_strings_unique_count);
+		Msg("* [x-ray]: shared memory: memory[%zu K], economy[%lld K]", smem_usage / 1024, eco_smem / 1024);
 	}
 
 	Debug.fatal(DEBUG_INFO, "Out of memory. Memory request: %lld K", size / 1024);
@@ -801,6 +818,7 @@ void format_message(LPSTR buffer, const u32& buffer_size)
 //AVO: simplify function
 LONG WINAPI UnhandledFilter(_EXCEPTION_POINTERS* pExceptionInfo)
 {
+    xrLogger::SetImmediateMode(true);
 	string256 error_message;
 	format_message(error_message, sizeof(error_message));
 
@@ -851,7 +869,29 @@ LONG WINAPI UnhandledFilter(_EXCEPTION_POINTERS* pExceptionInfo)
 	}
 	//return EXCEPTION_CONTINUE_EXECUTION;
 
-	FlushLog();
+    xrLogger::FlushLog();
+
+	string_path report = "";
+	if (shared_str_initialized)
+	{
+		string4096 what;
+		const EXCEPTION_RECORD* er = pExceptionInfo->ExceptionRecord;
+		if (er && er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2)
+			xr_sprintf(what, "Unhandled exception 0x%08X (access violation %s 0x%p) at 0x%p\n%s", er->ExceptionCode,
+			           er->ExceptionInformation[0] == 1 ? "writing" : (er->ExceptionInformation[0] == 8 ? "executing" : "reading"),
+			           (void*)er->ExceptionInformation[1], er->ExceptionAddress, error_message);
+		else
+			xr_sprintf(what, "Unhandled exception 0x%08X at 0x%p\n%s", er ? er->ExceptionCode : 0,
+			           er ? er->ExceptionAddress : nullptr, error_message);
+		// Inside a fatal error's reporting: that error is the cause
+		if (s_fatal_in_progress && s_fatal_in_progress[0])
+		{
+			string4096 exception;
+			xr_strcpy(exception, what);
+			xr_sprintf(what, "%s\nthen, while it was being reported: %s", s_fatal_in_progress, exception);
+		}
+		xr_strcpy(report, crash_report::write(what, pExceptionInfo->ContextRecord));
+	}
 
 # ifdef USE_OWN_MINI_DUMP
 	save_mini_dump(pExceptionInfo);
@@ -862,9 +902,11 @@ LONG WINAPI UnhandledFilter(_EXCEPTION_POINTERS* pExceptionInfo)
 
 	ShowCursor(true);
 	ShowWindow(GetActiveWindow(), SW_FORCEMINIMIZE);
+	string1024 box;
+	xr_sprintf(box, "Unhandled exception occured. See log for details%s%s", report[0] ? "\n\nCrash report: " : "", report);
 	MessageBox(
 		GetTopWindow(NULL),
-		"Unhandled exception occured. See log for details",
+		box,
 		"Fatal Error",
 		MB_OK | MB_ICONERROR | MB_SYSTEMMODAL
 	);

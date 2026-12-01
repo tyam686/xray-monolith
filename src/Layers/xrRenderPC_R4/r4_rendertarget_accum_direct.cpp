@@ -50,8 +50,8 @@ void CRenderTarget::accum_direct(u32 sub_phase)
 	// Common calc for quad-rendering
 	u32 Offset;
 	u32 C = color_rgba(255, 255, 255, 255);
-	float _w = float(Device.dwWidth);
-	float _h = float(Device.dwHeight);
+	float _w = float(Device.dwRenderWidth);
+	float _h = float(Device.dwRenderHeight);
 	Fvector2 p0, p1;
 	p0.set(.5f / _w, .5f / _h);
 	p1.set((_w + .5f) / _w, (_h + .5f) / _h);
@@ -223,8 +223,8 @@ void CRenderTarget::accum_direct(u32 sub_phase)
 
 		// Make jitter texture
 		Fvector2 j0, j1;
-		float scale_X = float(Device.dwWidth) / float(TEX_jitter);
-		//float	scale_Y				= float(Device.dwHeight)/ float(TEX_jitter);
+		float scale_X = float(Device.dwRenderWidth) / float(TEX_jitter);
+		//float	scale_Y				= float(Device.dwRenderHeight)/ float(TEX_jitter);
 		float offset = (.5f / float(TEX_jitter));
 		j0.set(offset, offset);
 		j1.set(scale_X, scale_X).add(offset);
@@ -363,8 +363,8 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 	// Common calc for quad-rendering
 	u32 Offset;
 	u32 C = color_rgba(255, 255, 255, 255);
-	float _w = float(Device.dwWidth);
-	float _h = float(Device.dwHeight);
+	float _w = float(Device.dwRenderWidth);
+	float _h = float(Device.dwRenderHeight);
 	Fvector2 p0, p1;
 	p0.set(.5f / _w, .5f / _h);
 	p1.set((_w + .5f) / _w, (_h + .5f) / _h);
@@ -479,12 +479,14 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 		//float			fBias				= (SE_SUN_NEAR==sub_phase)?ps_r2_sun_depth_near_bias:ps_r2_sun_depth_far_bias;
 		//	TODO: DX10: Remove this when fix inverse culling for far region
 		//		float			fBias				= (SE_SUN_NEAR==sub_phase)?(-ps_r2_sun_depth_near_bias):ps_r2_sun_depth_far_bias;
+		// The cascade may use only a corner of the shadow map (r4_sun_smap_scale)
+		const float smap_scale = m_sun_smap_scale;
 		Fmatrix m_TexelAdjust =
 		{
-			0.5f, 0.0f, 0.0f, 0.0f,
-			0.0f, -0.5f, 0.0f, 0.0f,
+			0.5f * smap_scale, 0.0f, 0.0f, 0.0f,
+			0.0f, -0.5f * smap_scale, 0.0f, 0.0f,
 			0.0f, 0.0f, fRange, 0.0f,
-			0.5f, 0.5f, fBias, 1.0f
+			0.5f * smap_scale, 0.5f * smap_scale, fBias, 1.0f
 		};
 
 		// compute xforms
@@ -545,8 +547,8 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 
 		// Make jitter texture
 		Fvector2 j0, j1;
-		float scale_X = float(Device.dwWidth) / float(TEX_jitter);
-		//float	scale_Y				= float(Device.dwHeight)/ float(TEX_jitter);
+		float scale_X = float(Device.dwRenderWidth) / float(TEX_jitter);
+		//float	scale_Y				= float(Device.dwRenderHeight)/ float(TEX_jitter);
 		float offset = (.5f / float(TEX_jitter));
 		j0.set(offset, offset);
 		j1.set(scale_X, scale_X).add(offset);
@@ -589,6 +591,9 @@ void CRenderTarget::accum_direct_cascade(u32 sub_phase, Fmatrix& xform, Fmatrix&
 		RCache.set_c("Ldynamic_dir", L_dir.x, L_dir.y, L_dir.z, 0);
 		RCache.set_c("Ldynamic_color", L_clr.x, L_clr.y, L_clr.z, L_spec);
 		RCache.set_c("m_shadow", m_shadow);
+		// The part of the shadow map the cascade uses (r4_sun_smap_scale): the neXt-Ray patch mod's accum_sun_far fades
+		// the far cascade's edges and treats the rest as outside with it; shaders without the constant ignore it
+		RCache.set_c("nextray_smap_scale", m_sun_smap_scale, 1.f / m_sun_smap_scale, 0.f, 0.f);
 		RCache.set_c("m_sunmask", m_clouds_shadow);
 
 		if (sub_phase == SE_SUN_FAR)
@@ -750,8 +755,8 @@ void CRenderTarget::accum_direct_blend()
 		// Common calc for quad-rendering
 		u32 Offset;
 		u32 C = color_rgba(255, 255, 255, 255);
-		float _w = float(Device.dwWidth);
-		float _h = float(Device.dwHeight);
+		float _w = float(Device.dwRenderWidth);
+		float _h = float(Device.dwRenderHeight);
 		
 		Fvector2 p0, p1;
 		p0.set(0.0f, 0.0f);
@@ -833,8 +838,8 @@ void CRenderTarget::accum_direct_f(u32 sub_phase)
 	// Common calc for quad-rendering
 	u32 Offset;
 	u32 C = color_rgba(255, 255, 255, 255);
-	float _w = float(Device.dwWidth);
-	float _h = float(Device.dwHeight);
+	float _w = float(Device.dwRenderWidth);
+	float _h = float(Device.dwRenderHeight);
 	Fvector2 p0, p1;
 	p0.set(.5f / _w, .5f / _h);
 	p1.set((_w + .5f) / _w, (_h + .5f) / _h);
@@ -974,8 +979,8 @@ void CRenderTarget::accum_direct_f(u32 sub_phase)
 
 		// Make jitter texture
 		Fvector2 j0, j1;
-		float scale_X = float(Device.dwWidth) / float(TEX_jitter);
-		//float	scale_Y				= float(Device.dwHeight)/ float(TEX_jitter);
+		float scale_X = float(Device.dwRenderWidth) / float(TEX_jitter);
+		//float	scale_Y				= float(Device.dwRenderHeight)/ float(TEX_jitter);
 		float offset = (.5f / float(TEX_jitter));
 		j0.set(offset, offset);
 		j1.set(scale_X, scale_X).add(offset);
@@ -1056,8 +1061,8 @@ void CRenderTarget::accum_direct_lum()
 	// Common calc for quad-rendering
 	u32 Offset;
 	// u32		C					= color_rgba	(255,255,255,255);
-	float _w = float(Device.dwWidth);
-	float _h = float(Device.dwHeight);
+	float _w = float(Device.dwRenderWidth);
+	float _h = float(Device.dwRenderHeight);
 	Fvector2 p0, p1;
 	p0.set(.5f / _w, .5f / _h);
 	p1.set((_w + .5f) / _w, (_h + .5f) / _h);
@@ -1088,8 +1093,8 @@ void CRenderTarget::accum_direct_lum()
 
 	// Make jitter texture
 	Fvector2 j0, j1;
-	float scale_X = float(Device.dwWidth) / float(TEX_jitter);
-	//		float	scale_Y				= float(Device.dwHeight)/ float(TEX_jitter);
+	float scale_X = float(Device.dwRenderWidth) / float(TEX_jitter);
+	//		float	scale_Y				= float(Device.dwRenderHeight)/ float(TEX_jitter);
 	float offset = (.5f / float(TEX_jitter));
 	j0.set(offset, offset);
 	j1.set(scale_X, scale_X).add(offset);
@@ -1206,8 +1211,8 @@ void CRenderTarget::accum_direct_volumetric(u32 sub_phase, const u32 Offset, con
 	if ((sub_phase != SE_SUN_NEAR) && (sub_phase != SE_SUN_FAR)) return;
 
 // SSS : Deprecated
-/*	float w = float(Device.dwWidth);
-	float h = float(Device.dwHeight);
+/*	float w = float(Device.dwRenderWidth);
+	float h = float(Device.dwRenderHeight);
 
 	if (RImplementation.o.ssfx_volumetric) 
 		set_viewport_size(HW.pContext, w / ps_ssfx_volumetric.w, h / ps_ssfx_volumetric.w);*/

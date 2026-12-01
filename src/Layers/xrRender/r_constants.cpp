@@ -31,8 +31,18 @@ void R_constant_table::fatal(LPCSTR S, LPCSTR name)
 	Debug.fatal(DEBUG_INFO, "%s (constant '%s')", S, name);
 }
 
+void R_constant_table::_copy(const R_constant_table& Other)
+{
+	handlers_built = false;
+	table = Other.table;
+#if defined(USE_DX10) || defined(USE_DX11)
+	m_CBTable = Other.m_CBTable;
+#endif
+}
+
+
 // predicates
-IC bool p_sort(const ref_constant& C1, const ref_constant& C2) noexcept
+IC bool p_sort_constants(const ref_constant& C1, const ref_constant& C2) noexcept
 {
 	return C1->name < C2->name;
 }
@@ -194,7 +204,7 @@ BOOL R_constant_table::parse(void* _desc, u32 destination)
 			L.size = it->RegisterCount * 16;
 		}
 	}
-	std::sort(table.begin(), table.end(), p_sort);
+	std::sort(table.begin(), table.end(), p_sort_constants);
 	return TRUE;
 }
 #endif	//	USE_DX10
@@ -203,6 +213,7 @@ BOOL R_constant_table::parse(void* _desc, u32 destination)
 /// !!!!!!!!FIX THIS FOR DX11!!!!!!!!!
 void R_constant_table::merge(R_constant_table* T)
 {
+	handlers_built = false;
 	if (0 == T) return;
 
 	// Real merge
@@ -257,7 +268,7 @@ void R_constant_table::merge(R_constant_table* T)
 		std::move(table_tmp.begin(), table_tmp.end(), std::back_inserter(table));
 
 		// Sort
-		std::sort(table.begin(), table.end(), p_sort);
+		std::sort(table.begin(), table.end(), p_sort_constants);
 	}
 
 #if defined(USE_DX10) || defined(USE_DX11)
@@ -270,6 +281,7 @@ void R_constant_table::merge(R_constant_table* T)
 
 void R_constant_table::clear()
 {
+	handlers_built = false;
 	//.
 	for (u32 it = 0; it < table.size(); it++)
 		table[it] = 0; //.g_constant_allocator.destroy(table[it]);

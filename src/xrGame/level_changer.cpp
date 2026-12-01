@@ -8,6 +8,8 @@
 
 #include "stdafx.h"
 #include "level_changer.h"
+#include "../xrCore/level_preload.h"
+#include "../xrEngine/x_ray.h"
 #include "hit.h"
 #include "actor.h"
 #include "xrserver_objects_alife.h"
@@ -113,10 +115,58 @@ void CLevelChanger::shedule_Update(u32 dt)
 	feel_touch_update(P, s.R);
 
 	update_actor_invitation();
+
+	// Its level read ahead while the actor is within 80 m (level_preload.h)
+	CActor* actor = Actor();
+	if (level_preload::enabled && m_b_enabled && actor && actor->g_Alive() && actor->Position().distance_to_sqr(P) < 80.f * 80.f)
+		level_preload::start(target_level());
+}
+
+LPCSTR CLevelChanger::target_level() const
+{
+	if (!ai().get_game_graph() || !ai().game_graph().valid_vertex_id(m_game_vertex_id))
+		return nullptr;
+	return *ai().game_graph().header().level(ai().game_graph().vertex(m_game_vertex_id)->level_id()).name();
 }
 
 #include "patrol_path.h"
 #include "patrol_path_storage.h"
+
+static void send_change_level_now(GameGraph::_GRAPH_ID game_vertex_id, u32 level_vertex_id, const Fvector& position,
+                                  const Fvector& angles)
+{
+	NET_Packet p;
+	p.w_begin(M_CHANGE_LEVEL);
+	p.w(&game_vertex_id, sizeof(game_vertex_id));
+	p.w(&level_vertex_id, sizeof(level_vertex_id));
+	p.w_vec3(position);
+	p.w_vec3(angles);
+	Level().Send(p, net_flags(TRUE));
+}
+
+void send_change_level(GameGraph::_GRAPH_ID game_vertex_id, u32 level_vertex_id, const Fvector& position,
+                       const Fvector& angles)
+{
+	if (!g_fade_transitions)
+	{
+		send_change_level_now(game_vertex_id, level_vertex_id, position, angles);
+		return;
+	}
+	// Already fading out to travel: one request
+	if (g_screen_fade.busy())
+		return;
+	IGame_Level* level = g_pGameLevel;
+	g_screen_fade.fade_out(400, [=]()
+	{
+		// Still the level that asked (no saved game loaded meanwhile)
+		if (g_pGameLevel == level && g_pGameLevel)
+			send_change_level_now(game_vertex_id, level_vertex_id, position, angles);
+	});
+}
+
+// rc_silent_level_changers: every level changer travels at once, without asking (automated runs: the remote
+// console can't answer the dialog). Never saved
+int g_rc_silent_level_changers = 0;
 
 void CLevelChanger::feel_touch_new(CObject* tpObject)
 {
@@ -125,15 +175,9 @@ void CLevelChanger::feel_touch_new(CObject* tpObject)
 	if (!l_tpActor->g_Alive())
 		return;
 
-	if (m_bSilentMode)
+	if (m_bSilentMode || g_rc_silent_level_changers)
 	{
-		NET_Packet p;
-		p.w_begin(M_CHANGE_LEVEL);
-		p.w(&m_game_vertex_id, sizeof(m_game_vertex_id));
-		p.w(&m_level_vertex_id, sizeof(m_level_vertex_id));
-		p.w_vec3(m_position);
-		p.w_vec3(m_angles);
-		Level().Send(p, net_flags(TRUE));
+		send_change_level(m_game_vertex_id, m_level_vertex_id, m_position, m_angles);
 		return;
 	}
 	Fvector p, r;
@@ -157,7 +201,7 @@ bool CLevelChanger::get_reject_pos(Fvector& p, Fvector& r)
 	if (m_ini_file && m_ini_file->section_exist("pt_move_if_reject"))
 	{
 		LPCSTR p_name = m_ini_file->r_string("pt_move_if_reject", "path");
-		const CPatrolPath* patrol_path = ai().patrol_paths().path(p_name);
+		const CPatrolPath* patrol_path = ai().patrol_paths().safe_path(p_name, false, true);
 		VERIFY(patrol_path);
 
 		const CPatrolPoint* pt;
@@ -182,7 +226,7 @@ bool CLevelChanger::feel_touch_contact(CObject* object)
 
 void CLevelChanger::update_actor_invitation()
 {
-	if (m_bSilentMode) return;
+	if (m_bSilentMode || g_rc_silent_level_changers) return;
 	xr_vector<CObject*>::iterator it = feel_touch.begin();
 	xr_vector<CObject*>::iterator it_e = feel_touch.end();
 

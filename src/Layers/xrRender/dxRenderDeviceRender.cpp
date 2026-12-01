@@ -5,6 +5,7 @@
 #include "../../xrEngine/shader_bus.h"
 #if defined(USE_DX11)
 #include "../xrRenderDX10/dx10GpuTimeline.h"
+#include "../xrRenderDX10/dx10LowLatency.h"
 #endif
 
 // a shader bus texture lane's $user$bus_ alias and the texture it shows
@@ -75,6 +76,14 @@ static void bus_textures_update()
 	}
 }
 
+#ifdef USE_DX11
+#include "../xrRenderPC_R4/r4_perf_overlay.h"
+#include "../xrRenderPC_R4/r4_frame_pacing.h"
+#ifdef USE_DX12
+#include "../xrRenderPC_R4/r4_framegen.h"
+#endif
+#endif
+
 dxRenderDeviceRender::dxRenderDeviceRender()
 	: Resources(0)
 {
@@ -125,6 +134,7 @@ void dxRenderDeviceRender::ValidateHW()
 
 void dxRenderDeviceRender::DestroyHW()
 {
+	low_latency::device_destroyed(); // the driver stops pacing a swap chain that is going away
 	xr_delete(Resources);
 	HW.DestroyDevice();
 }
@@ -163,6 +173,8 @@ void dxRenderDeviceRender::Reset(HWND hWnd, u32& dwWidth, u32& dwHeight, float& 
 
 	fWidth_2 = float(dwWidth / 2);
 	fHeight_2 = float(dwHeight / 2);
+	Device.dwRenderWidth = dwWidth;
+	Device.dwRenderHeight = dwHeight;
 	Resources->reset_end();
 
 #ifdef DEBUG
@@ -261,6 +273,8 @@ void dxRenderDeviceRender::Create(HWND hWnd, u32& dwWidth, u32& dwHeight, float&
 #endif	//	USE_DX10
 	fWidth_2 = float(dwWidth / 2);
 	fHeight_2 = float(dwHeight / 2);
+	Device.dwRenderWidth = dwWidth;
+	Device.dwRenderHeight = dwHeight;
 	Resources = xr_new<CResourceManager>();
 }
 
@@ -326,10 +340,10 @@ void dxRenderDeviceRender::overdrawEnd()
 		u32 c = D3DCOLOR_XRGB(_c, _c, _c);
 
 		FVF::TL pv[4];
-		pv[0].set(float(0), float(Device.dwHeight), c, 0, 0);
+		pv[0].set(float(0), float(Device.dwRenderHeight), c, 0, 0);
 		pv[1].set(float(0), float(0), c, 0, 0);
-		pv[2].set(float(Device.dwWidth), float(Device.dwHeight), c, 0, 0);
-		pv[3].set(float(Device.dwWidth), float(0), c, 0, 0);
+		pv[2].set(float(Device.dwRenderWidth), float(Device.dwRenderHeight), c, 0, 0);
+		pv[3].set(float(Device.dwRenderWidth), float(0), c, 0, 0);
 
 		CHK_DX(HW.pDevice->SetRenderState ( D3DRS_STENCILREF, I ));
 		CHK_DX(HW.pDevice->DrawPrimitiveUP ( D3DPT_TRIANGLESTRIP, 2, pv, sizeof(FVF::TL) ));
@@ -358,8 +372,10 @@ void dxRenderDeviceRender::ResourcesPrefetchCreateTexture(LPCSTR name)
 	Resources->_CreateTexture(name);
 }
 
+xrCriticalSection resources_lock;
 void dxRenderDeviceRender::ResourcesGetMemoryUsage(u32& m_base, u32& c_base, u32& m_lmaps, u32& c_lmaps)
 {
+    xrCriticalSectionGuard g(resources_lock);
 	if (Resources)
 		Resources->_GetMemoryUsage(m_base, c_base, m_lmaps, c_lmaps);
 }
@@ -377,7 +393,14 @@ void dxRenderDeviceRender::ResourcesDumpMemoryUsage()
 dxRenderDeviceRender::DeviceState dxRenderDeviceRender::GetDeviceState()
 {
 	HW.Validate();
-#if defined(USE_DX10) || defined(USE_DX11)
+#if defined(USE_DX12)
+	const HRESULT _hr = HW.pDevice->GetDeviceRemovedReason();
+	if (FAILED(_hr))
+	{
+		HW.pDevice->ReportRemoval("device state");
+		return dsLost;
+	}
+#elif defined(USE_DX10) || defined(USE_DX11)
     HRESULT _hr = HW.m_pSwapChain->Present(0, DXGI_PRESENT_TEST);
 
 	if (FAILED(_hr))
@@ -419,15 +442,56 @@ u32 dxRenderDeviceRender::GetCacheStatPolys()
 	return RCache.stat.polys;
 }
 
+bool dxRenderDeviceRender::LowLatencyActive()
+{
+	return low_latency::reflex_active();
+}
+
+void dxRenderDeviceRender::LowLatencyFrameBegin() { low_latency::frame_begin(); }
+void dxRenderDeviceRender::LowLatencyRenderBegin() { low_latency::render_begin(); }
+void dxRenderDeviceRender::LowLatencyPresentBegin() { low_latency::present_begin(); }
+void dxRenderDeviceRender::LowLatencyPresentEnd(bool presented) { low_latency::present_end(presented); }
+void dxRenderDeviceRender::LowLatencyDeviceDestroyed() { low_latency::device_destroyed(); }
+
+void dxRenderDeviceRender::WaitFrame(bool game_frame)
+{
+#ifdef USE_DX11
+	float wait_ms;
+	{
+		PROF_EVENT("Frame latency wait");
+#ifdef USE_DX12
+		// XeSS frame generation: XeLL's sleep is the only latency control it supports
+		if (framegen::latency_managed())
+		{
+			CTimer timer;
+			timer.Start();
+			framegen::frame_begin();
+			wait_ms = timer.GetElapsed_sec() * 1000.f;
+		}
+		else
+#endif
+		wait_ms = HW.WaitFrameLatency();
+	}
+	frame_pacing::frame_begin(wait_ms, game_frame);
+#endif
+}
+
 void dxRenderDeviceRender::Begin()
 {
 #if !defined(USE_DX10) && !defined(USE_DX11)
 	CHK_DX(HW.pDevice->BeginScene());
 #endif	//	USE_DX10
 
-#if defined(USE_DX11)
-	if (ps_r__gpu_timeline)
-		gpu_timeline::frame_start();
+	#if defined(USE_DX11)
+		if (ps_r__gpu_timeline)
+			gpu_timeline::frame_start();
+	#endif
+#ifdef USE_DX11
+	g_PerfOverlay.GpuFrameBegin();
+	frame_pacing::render_begin();
+#endif
+#ifdef USE_DX12
+	framegen::render_begin();
 #endif
 
 	RCache.OnFrameBegin();
@@ -469,6 +533,11 @@ void dxRenderDeviceRender::End()
 	// Draw calls and polys this frame
 	PROF_TAG("draws", RCache.stat.calls);
 	PROF_TAG("polys", RCache.stat.polys);
+
+#ifdef USE_DX11
+	g_PerfOverlay.GpuFrameEnd();
+#endif
+
 	RCache.OnFrameEnd();
 	Memory.dbg_check();
 
@@ -476,6 +545,18 @@ void dxRenderDeviceRender::End()
 		PROF_EVENT("Async Screenshot", PROF_CAT(IO));
 		DoAsyncScreenshot();
 	}
+#ifdef USE_DX12
+	{
+		// Console screenshots of this frame: the back buffer is complete now
+		void dx12_take_pending_screenshots();
+		dx12_take_pending_screenshots();
+	}
+#elif defined(USE_DX11)
+	{
+		void dx11_take_pending_screenshots();
+		dx11_take_pending_screenshots();
+	}
+#endif
 
 #if defined(USE_DX10) || defined(USE_DX11)
     UINT present_flags = 0;
@@ -500,6 +581,21 @@ void dxRenderDeviceRender::End()
 		record->presented = false;
 	}
 	if (!Device.m_SecondViewport.IsSVPFrame() && !Device.m_SecondViewport.isCamReady) {
+#ifdef USE_DX11
+		// A frame drawn outside the frame loop (the loading screen draws from the loading steps) takes its wait here
+		HW.WaitFrameLatency();
+		low_latency::present_begin();
+		frame_pacing::present_begin();
+		g_PerfOverlay.PresentBegin();
+#endif
+#ifdef USE_DX12
+		// The frame's commands go to the queue, then the swap chain presents
+		framegen::skip_frame();
+		HW.pDevice->SetHdrParams(ps_r4_hdr_paper_white, ps_r4_hdr_peak, ps_r4_hdr_expand, ps_r4_hdr_debug_split,
+			ps_r4_hdr_highlights, ps_r4_hdr_knee, ps_r4_hdr_sky); // HDR output, read at Present
+		HW.pContext->Present(HW.m_pSwapChain, present_interval, present_flags);
+		framegen::after_present();
+#else
 		const HRESULT hr = HW.m_pSwapChain->Present(present_interval, present_flags);
 		// Occluded windows or failed Presents show nothing
 		if (record)
@@ -508,7 +604,18 @@ void dxRenderDeviceRender::End()
 		if (ps_r__gpu_timeline)
 			gpu_timeline::frame_presented();
 # endif
+#endif
+#ifdef USE_DX11
+		g_PerfOverlay.PresentEnd();
+		HW.m_FrameWaitOwed = true;
+		low_latency::present_end(true);
+		frame_pacing::present_end();
+#endif
 	}
+#ifdef USE_DX12
+	else
+		HW.pContext->EndFrame(); // a frame drawn without presenting (second viewport) still goes to the GPU
+#endif
 	if (record)
 		record->present[1] = CPU::QPC();
 #else //!USE_DX10 || USE_DX11

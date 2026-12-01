@@ -11,6 +11,7 @@
 #include "../xrRender/dxRenderDeviceRender.h"
 
 #include "../xrRenderDX10/dx10BufferUtils.h"
+#include "r4_gpu_memory.h"
 #include "../xrRenderDX10/3DFluid/dx103DFluidVolume.h"
 
 #include "../xrRender/FHierrarhyVisual.h"
@@ -34,6 +35,7 @@ void CRender::level_Load(IReader* fs)
 	//	g_pGamePersistent->LoadTitle		("st_loading_shaders");
 	g_pGamePersistent->LoadTitle();
 	{
+		PROF_EVENT("level_Load: shaders");
 		chunk = fs->open_chunk(fsL_SHADERS);
 		R_ASSERT2(chunk, "Level doesn't builded correctly.");
 		u32 count = chunk->r_u32();
@@ -59,10 +61,14 @@ void CRender::level_Load(IReader* fs)
 
 	if (!g_dedicated_server)
 	{
+		// Buffers created here count as level geometry; models and details set their own scope
+		gpu_memory::scope gpu_scope(gpu_memory::buf_level, "level geometry");
+
 		// VB,IB,SWI
 		//		g_pGamePersistent->LoadTitle("st_loading_geometry");
 		g_pGamePersistent->LoadTitle();
 		{
+			PROF_EVENT("level_Load: geometry");
 			CStreamReader* geom = FS.rs_open("$level$", "level.geom");
 			R_ASSERT2(geom, "level.geom");
 			LoadBuffers(geom,FALSE);
@@ -72,6 +78,7 @@ void CRender::level_Load(IReader* fs)
 
 		//...and alternate/fast geometry
 		{
+			PROF_EVENT("level_Load: geometry x");
 			CStreamReader* geom = FS.rs_open("$level$", "level.geomx");
 			R_ASSERT2(geom, "level.geomX");
 			LoadBuffers(geom,TRUE);
@@ -81,48 +88,61 @@ void CRender::level_Load(IReader* fs)
 		// Visuals
 		//		g_pGamePersistent->LoadTitle("st_loading_spatial_db");
 		g_pGamePersistent->LoadTitle();
-		chunk = fs->open_chunk(fsL_VISUALS);
-		LoadVisuals(chunk);
-		chunk->close();
+		{
+			PROF_EVENT("level_Load: visuals");
+			chunk = fs->open_chunk(fsL_VISUALS);
+			LoadVisuals(chunk);
+			chunk->close();
+		}
 
 		// Details
 		//		g_pGamePersistent->LoadTitle("st_loading_details");
 		g_pGamePersistent->LoadTitle();
+		PROF_EVENT("level_Load: details");
 		Details->Load();
 	}
 
 	// Sectors
 	//	g_pGamePersistent->LoadTitle("st_loading_sectors_portals");
 	g_pGamePersistent->LoadTitle();
-	LoadSectors(fs);
+	{
+		PROF_EVENT("level_Load: sectors, HOM, lights");
+		LoadSectors(fs);
 
-	// 3D Fluid
-	Load3DFluid();
+		// 3D Fluid
+		Load3DFluid();
 
-	// HOM
-	HOM.Load();
+		// HOM
+		HOM.Load();
 
-	// Lights
-	// pApp->LoadTitle			("Loading lights...");
-	LoadLights(fs);
+		// Lights
+		// pApp->LoadTitle			("Loading lights...");
+		LoadLights(fs);
+	}
 
 	// End
 	pApp->LoadEnd();
-
-	// sanity-clear
-	lstLODs.clear();
-	lstLODgroups.clear();
-	mapLOD.clear();
-	mapWater.clear();
 
 	// signal loaded
 	b_loaded = TRUE;
 }
 
+namespace tex_streaming { void clear(); }
+
+extern void tree_instancing_reset();
+
 void CRender::level_Unload()
 {
 	if (0 == g_pGameLevel) return;
 	if (!b_loaded) return;
+	tree_instancing_reset();
+
+	tex_streaming::clear();
+
+	GMBase.clear();
+	GMRainWet.clear();
+	for (sun::cascade& cascade : m_sun_cascades)
+		cascade.GMCascade.clear();
 
 	u32 I;
 
@@ -136,6 +156,7 @@ void CRender::level_Unload()
 	// 1.
 	xr_delete(rmPortals);
 	pLastSector = 0;
+	pOutdoorSector = 0;
 	vLastCameraPos.set(0, 0, 0);
 	// 2.
 	for (I = 0; I < Sectors.size(); I++) xr_delete(Sectors[I]);
@@ -179,10 +200,17 @@ void CRender::level_Unload()
 	//*** Shaders
 	Shaders.clear_and_free();
 
-	if (psDeviceFlags2.test(rsClearModels))
+	const bool clearResources = psDeviceFlags2.test(rsClearAllResources);
+	if (psDeviceFlags2.test(rsClearModels) || clearResources)
 	{
 		Models->ClearPool(true);
 		Visuals.clear_and_free();
+		if (clearResources)
+		{
+			dxRenderDeviceRender::Instance().Resources->UnloadAllTexturesOnLevelUnload();
+			dxRenderDeviceRender::Instance().ResourcesDestroyNecessaryTextures();
+			dxRenderDeviceRender::Instance().Resources->Evict();
+		}
 		dxRenderDeviceRender::Instance().Resources->Dump(false);
 		//static int unload_counter = 0;
 		//Msg("The Level Unloaded.======================== %d", ++unload_counter);
@@ -377,6 +405,23 @@ void CRender::LoadSectors(IReader* fs)
 	//		Sectors[d]->DebugDump	();
 
 	pLastSector = 0;
+
+	// Search for default sector - assume "default" or "outdoor" sector is the largest one
+	//. hack: need to know real outdoor sector
+	CSector* largest_sector = 0;
+	float largest_sector_vol = 0;
+	for (u32 s = 0; s < Sectors.size(); s++)
+	{
+		CSector* S = (CSector*)Sectors[s];
+		dxRender_Visual* V = S->root();
+		float vol = V->vis.box.getvolume();
+		if (vol > largest_sector_vol)
+		{
+			largest_sector_vol = vol;
+			largest_sector = S;
+		}
+	}
+	pOutdoorSector = largest_sector;
 }
 
 void CRender::LoadSWIs(CStreamReader* base_fs)
@@ -414,7 +459,6 @@ void CRender::LoadSWIs(CStreamReader* base_fs)
 
 void CRender::Load3DFluid()
 {
-	//if (strstr(Core.Params,"-no_volumetric_fog"))
 	if (!RImplementation.o.volumetricfog)
 		return;
 

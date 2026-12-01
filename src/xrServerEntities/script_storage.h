@@ -29,7 +29,7 @@ class CScriptThread;
 #	endif // #ifndef NDEBUG
 #endif //-XRGAME_EXPORTS
 
-//AVO: allow LUA debug prints (i.e.: ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, "CWeapon : cannot access class member Weapon_IsScopeAttached!");)
+//AVO: allow LUA debug prints (i.e.: ai().script_engine().script_log(ScriptStorage::eLuaMessageTypeError, make_string("CWeapon [%s]: cannot access class member Weapon_IsScopeAttached!", object().cNameSect().c_str()).c_str());)
 #include "..\build_config_defines.h"
 #ifndef DEBUG
 #   ifdef LUA_DEBUG_PRINT
@@ -82,7 +82,8 @@ public:
 	IC lua_State* lua();
 	IC void current_thread(CScriptThread* thread);
 	IC CScriptThread* current_thread() const;
-	bool load_buffer(lua_State* L, LPCSTR caBuffer, size_t tSize, LPCSTR caScriptName, LPCSTR caNameSpaceName = 0);
+	bool load_buffer(lua_State* L, LPCSTR caBuffer, size_t tSize, LPCSTR caScriptName, LPCSTR caNameSpaceName = 0,
+		bool cache_chunk = false);
 	bool load_file_into_namespace(LPCSTR caScriptName, LPCSTR caNamespaceName);
 	bool namespace_loaded(LPCSTR caName, bool remove_from_stack = true);
 	bool object(LPCSTR caIdentifier, int type);

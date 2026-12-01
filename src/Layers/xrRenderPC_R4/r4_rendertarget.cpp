@@ -31,10 +31,36 @@
 
 #include "../xrRender/dxRenderDeviceRender.h"
 #include "../xrRender/xrRender_console.h"
+#include "r4_upscaler.h"
 
+#ifndef USE_DX12
 #include <D3DX10Tex.h>
+#endif
 
 D3D_VIEWPORT custom_viewport[1] = { 0, 0, 0, 0, 0.f, 1.f };
+
+class CBlender_upscaler_sunshaft_mask : public IBlender
+{
+public:
+	CBlender_upscaler_sunshaft_mask() { description.CLS = 0; }
+	LPCSTR getComment() override { return "Screen-space sunshaft mask over time"; }
+	BOOL canBeDetailed() override { return FALSE; }
+	BOOL canBeLMAPped() override { return FALSE; }
+	void Compile(CBlender_Compile& C) override
+	{
+		IBlender::Compile(C);
+		// One element per history target: each reads one and writes the other
+		if (C.iElement > 1) return;
+		C.r_Pass("ssss_notransform", "upscaler_sunshaft_mask", FALSE, FALSE, FALSE);
+		C.r_dx10Texture("s_current", r2_RT_sunshafts1);
+		C.r_dx10Texture("s_history", C.iElement ? "$user$upscaler_sunshaft_history_1" : "$user$upscaler_sunshaft_history_0");
+		C.r_dx10Texture("s_position", r2_RT_P);
+		C.r_dx10Texture("s_motion_vectors", r2_RT_ssfx_motion_vectors);
+		C.r_dx10Sampler("smp_nofilter");
+		C.r_dx10Sampler("smp_rtlinear");
+		C.r_End();
+	}
+};
 
 void CRenderTarget::set_viewport_size(ID3DDeviceContext * dev, float w, float h)
 {
@@ -185,8 +211,8 @@ void CRenderTarget::u_stencil_optimize(eStencilOptimizeMode eSOM)
 	VERIFY(RImplementation.o.nvstencil);
 	//RCache.set_ColorWriteEnable	(FALSE);
 	u32 Offset;
-	float _w = float(Device.dwWidth);
-	float _h = float(Device.dwHeight);
+	float _w = float(Device.dwRenderWidth);
+	float _h = float(Device.dwRenderHeight);
 	u32 C = color_rgba(255, 255, 255, 255);
 	float eps = 0;
 	float _dw = 0.5f;
@@ -222,8 +248,8 @@ void CRenderTarget::u_stencil_optimize(eStencilOptimizeMode eSOM)
 // 2D texgen (texture adjustment matrix)
 void CRenderTarget::u_compute_texgen_screen(Fmatrix& m_Texgen)
 {
-	//float	_w						= float(Device.dwWidth);
-	//float	_h						= float(Device.dwHeight);
+	//float	_w						= float(Device.dwRenderWidth);
+	//float	_h						= float(Device.dwRenderHeight);
 	//float	o_w						= (.5f / _w);
 	//float	o_h						= (.5f / _h);
 	Fmatrix m_TexelAdjust =
@@ -252,8 +278,8 @@ void CRenderTarget::u_compute_texgen_jitter(Fmatrix& m_Texgen_J)
 	m_Texgen_J.mul(m_TexelAdjust, RCache.xforms.m_wvp);
 
 	// rescale - tile it
-	float scale_X = float(Device.dwWidth) / float(TEX_jitter);
-	float scale_Y = float(Device.dwHeight) / float(TEX_jitter);
+	float scale_X = float(Device.dwRenderWidth) / float(TEX_jitter);
+	float scale_Y = float(Device.dwRenderHeight) / float(TEX_jitter);
 	//float	offset			= (.5f / float(TEX_jitter));
 	m_TexelAdjust.scale(scale_X, scale_Y, 1.f);
 	//m_TexelAdjust.translate_over(offset,	offset,	0	);
@@ -347,6 +373,32 @@ void generate_jitter(DWORD* dest, u32 elem_count)
 		*dest = color_rgba(samples[2 * it].x, samples[2 * it].y, samples[2 * it + 1].y, samples[2 * it + 1].x);
 }
 
+
+int CRenderTarget::upscaler_kind() const
+{
+	if (!m_upscaler)
+		return 0;
+	switch (ps_r4_upscaler)
+	{
+	case upscaler_fsr: return 1;
+	case upscaler_dlss: return 2;
+	case upscaler_xess: return 3;
+	default: return 0;
+	}
+}
+
+bool CRenderTarget::upscaler_sunshaft_smooth() const
+{
+	return ps_r4_upscaler_sunshaft_smooth && s_upscaler_sunshaft_mask._get() != nullptr && m_upscale_in_scene &&
+		!Device.m_SecondViewport.IsSVPFrame();
+}
+
+bool CRenderTarget::fx_after_upscale() const
+{
+	extern int ps_r4_upscaler_fx_late;
+	return ps_r4_upscaler_fx_late && m_upscale_in_scene && !Device.m_SecondViewport.IsSVPFrame();
+}
+
 CRenderTarget::CRenderTarget()
 {
 	u32 SampleCount = 1;
@@ -363,6 +415,53 @@ CRenderTarget::CRenderTarget()
 	if( RImplementation.o.dx10_msaa_opt )
 		Msg		("dx10_MSAA_opt = on" );
 #endif // DEBUG
+
+	// Upscaler: every scene target below is built at the internal render resolution.
+	// Device.dwRenderWidth/dwRenderHeight (renderer-only, game code keeps reading dwWidth/dwHeight)
+	// are restored to the output resolution at the end of the constructor
+	Device.dwRenderWidth = Device.dwWidth;
+	Device.dwRenderHeight = Device.dwHeight;
+	b_postprocess_upscaled = nullptr;
+	m_upscaler = GetUpscaler(RImplementation.o.upscaler);
+	m_upscale_enabled = false;
+	m_upscale_in_scene = false;
+	m_upscale_done = false;
+	m_upscale_hud_depth = false;
+	m_upscale_reset = true;
+	m_upscale_output_w = m_upscale_render_w = Device.dwWidth;
+	m_upscale_output_h = m_upscale_render_h = Device.dwHeight;
+	m_upscale_jitter_phases = 8;
+	m_upscale_jitter_index = 0;
+	m_upscale_jitter.set(0.f, 0.f);
+	m_upscale_last_frame = 0;
+	m_upscale_last_cam.set(0.f, 0.f, 0.f);
+	m_upscale_saved_zb = nullptr;
+	m_overlays_after_upscale = false;
+	m_volumetric_after_upscale = false;
+	m_fx_after_upscale = false;
+	m_lens_after_upscale = false;
+	m_lens_before_upscale = false;
+	m_overlay_target = nullptr;
+
+	if (m_upscaler)
+	{
+		u32 quality = ps_r4_upscaler_quality;
+		m_upscaler->GetRenderSizeAndMode(m_upscale_output_w, m_upscale_output_h, quality, m_upscale_render_w, m_upscale_render_h);
+		if (m_upscaler->CreateFeature(m_upscale_render_w, m_upscale_render_h, m_upscale_output_w, m_upscale_output_h, quality))
+		{
+			m_upscale_enabled = true;
+			m_upscale_jitter_phases = CUpscaler::GetJitterPhaseCount(m_upscale_render_w, m_upscale_output_w);
+			Device.dwRenderWidth = m_upscale_render_w;
+			Device.dwRenderHeight = m_upscale_render_h;
+		}
+		else
+		{
+			m_upscaler = nullptr;
+			m_upscale_render_w = m_upscale_output_w;
+			m_upscale_render_h = m_upscale_output_h;
+		}
+	}
+
 	param_blur = 0.f;
 	param_gray = 0.f;
 	param_noise = 0.f;
@@ -486,7 +585,7 @@ CRenderTarget::CRenderTarget()
 	}
 	//	NORMAL
 	{
-		u32 w = Device.dwWidth, h = Device.dwHeight;
+		u32 w = Device.dwRenderWidth, h = Device.dwRenderHeight;
 		rt_Position.create(r2_RT_P, w, h, D3DFMT_A16B16G16R16F, SampleCount);
 
 		if (RImplementation.o.dx10_msaa)
@@ -540,6 +639,10 @@ CRenderTarget::CRenderTarget()
 
 		rt_fakescope.create(r2_RT_scopert, w, h, D3DFMT_A8R8G8B8, 1); //crookr fakescope
 
+		// HDR output's scene highlights: the scene's brightness and sky, combine_2's second target, read at Present
+		if (RImplementation.o.nextray_hdr_scene)
+			rt_nextray_hdr_scene.create("$user$nextray_hdr_scene", w, h, D3DFMT_G16R16F, 1);
+
 		//--DSR-- HeatVision_start
 		rt_Heat.create(r2_RT_heat, w, h, D3DFMT_A8R8G8B8, SampleCount);
 		//--DSR-- HeatVision_end
@@ -552,12 +655,14 @@ CRenderTarget::CRenderTarget()
 
 		rt_dof.create(r2_RT_dof, w, h, RImplementation.o.dx11_hdr10 ? D3DFMT_A16B16G16R16F : D3DFMT_A8R8G8B8);
 
+		// Copies of the backbuffer, always at output resolution (differs from w,h with DLSS)
+		const u32 out_w = m_upscale_output_w, out_h = m_upscale_output_h;
 		if (RImplementation.o.dx11_hdr10) {
-			rt_secondVP.create(r2_RT_secondVP, w, h, D3DFMT_A2R10G10B10, 1); //--#SM+#-- +SecondVP+ // NOTE: this is a hack to use DXGI R10G10B10A2_UNORM
-			rt_ui_pda.create(r2_RT_ui, w, h, D3DFMT_A2R10G10B10); // NOTE: this is a hack to use DXGI R10G10B10A2_UNORM
+			rt_secondVP.create(r2_RT_secondVP, out_w, out_h, D3DFMT_A2R10G10B10, 1); //--#SM+#-- +SecondVP+ // NOTE: this is a hack to use DXGI R10G10B10A2_UNORM
+			rt_ui_pda.create(r2_RT_ui, out_w, out_h, D3DFMT_A2R10G10B10); // NOTE: this is a hack to use DXGI R10G10B10A2_UNORM
 		} else {
-			rt_secondVP.create(r2_RT_secondVP, w, h, D3DFMT_A8R8G8B8, 1); //--#SM+#-- +SecondVP+
-			rt_ui_pda.create(r2_RT_ui, w, h, D3DFMT_A8R8G8B8);
+			rt_secondVP.create(r2_RT_secondVP, out_w, out_h, D3DFMT_A8R8G8B8, 1); //--#SM+#-- +SecondVP+
+			rt_ui_pda.create(r2_RT_ui, out_w, out_h, D3DFMT_A8R8G8B8);
 		}
 
 		if (ps_r4_atlas)
@@ -583,6 +688,18 @@ CRenderTarget::CRenderTarget()
 // RT - KD
 		rt_sunshafts_0.create(r2_RT_sunshafts0, w, h, D3DFMT_A8R8G8B8);
 		rt_sunshafts_1.create(r2_RT_sunshafts1, w, h, D3DFMT_A8R8G8B8);
+	{
+		// Screen-space sunshaft mask over time (r4_upscaler_sunshaft_smooth): mod shaders only, the shader is
+		// created when the game's shaders ship it (extras/upscaler_shader_pack)
+		string_path sunshaftMaskShader;
+		if (FS.exist(sunshaftMaskShader, "$game_shaders$", "r3\\upscaler_sunshaft_mask", ".ps"))
+		{
+			rt_upscaler_sunshaft_history[0].create("$user$upscaler_sunshaft_history_0", w, h, D3DFMT_R16F);
+			rt_upscaler_sunshaft_history[1].create("$user$upscaler_sunshaft_history_1", w, h, D3DFMT_R16F);
+			CBlender_upscaler_sunshaft_mask sunshaftMask;
+			s_upscaler_sunshaft_mask.create(&sunshaftMask, "upscaler_sunshaft_mask");
+		}
+	}
 
 		// RT Blur
 		rt_blur_h_2.create(r2_RT_blur_h_2, u32(w/2), u32(h/2), D3DFMT_A8R8G8B8);
@@ -687,13 +804,13 @@ CRenderTarget::CRenderTarget()
 
 	s_heatvision.create(b_heatvision, "r2\\heatvision"); //--DSR-- HeatVision
 	s_lut.create(b_lut, "r2\\lut");
-	const s32 saved_skinning = RImplementation.m_skinning;
+	const s32 saved_skinning = Engine.External.GetSkinningMode();
 	for (s32 skinning = -1; skinning <= 4; ++skinning)
 	{
-		RImplementation.shader_option_skinning(skinning);
+		Engine.External.SetSkinningMode(skinning);
 		s_ui_icons[skinning + 1].create("ui_icons");
 	}
-	RImplementation.shader_option_skinning(saved_skinning);
+	Engine.External.SetSkinningMode(saved_skinning);
 	if (ps_r4_atlas)
 		s_ui_3d_icons_postprocess.create("ui_icons_pp");
 	// OCCLUSION
@@ -913,8 +1030,8 @@ CRenderTarget::CRenderTarget()
 
 	//SMAA
 	{
-		u32 w = Device.dwWidth;
-		u32 h = Device.dwHeight;
+		u32 w = Device.dwRenderWidth;
+		u32 h = Device.dwRenderHeight;
 
 		rt_smaa_edgetex.create(r2_RT_smaa_edgetex, w, h, D3DFMT_A8R8G8B8);
 		rt_smaa_blendtex.create(r2_RT_smaa_blendtex, w, h, D3DFMT_A8R8G8B8);
@@ -933,17 +1050,15 @@ CRenderTarget::CRenderTarget()
 		t_LUM_dest.create(r2_RT_luminance_cur);
 
 		// create pool
-		for (u32 it = 0; it < HW.Caps.iGPUNum * 2; it++)
+		for (u32 it = 0; it < 2; it++)
 		{
-			string256 name;
-			xr_sprintf(name, "%s_%d", r2_RT_luminance_pool, it);
-			rt_LUM_pool[it].create(name, 1, 1, D3DFMT_R32F);
-			//u_setrt						(rt_LUM_pool[it],	0,	0,	0			);
-			//CHK_DX						(HW.pDevice->Clear( 0L, NULL, D3DCLEAR_TARGET,	0x7f7f7f7f,	1.0f, 0L));
-			FLOAT ColorRGBA[4] = {127.0f / 255.0f, 127.0f / 255.0f, 127.0f / 255.0f, 127.0f / 255.0f};
+			shared_str name; name.printf("%s_%d", r2_RT_luminance_pool, it);
+			rt_LUM_pool[it].create(name.c_str(), 1, 1, D3DFMT_R32F);
+
+			FLOAT ColorRGBA[4] = { 127.0f / 255.0f, 127.0f / 255.0f, 127.0f / 255.0f, 127.0f / 255.0f };
 			HW.pContext->ClearRenderTargetView(rt_LUM_pool[it]->pRT, ColorRGBA);
 		}
-		u_setrt(Device.dwWidth, Device.dwHeight, HW.pBaseRT,NULL,NULL, HW.pBaseZB);
+		u_setrt(Device.dwRenderWidth, Device.dwRenderHeight, HW.pBaseRT,NULL,NULL, HW.pBaseZB);
 	}
 
 	// HBAO
@@ -953,13 +1068,13 @@ CRenderTarget::CRenderTarget()
 		u32 h = 0;
 		if (RImplementation.o.ssao_half_data)
 		{
-			w = Device.dwWidth / 2;
-			h = Device.dwHeight / 2;
+			w = Device.dwRenderWidth / 2;
+			h = Device.dwRenderHeight / 2;
 		}
 		else
 		{
-			w = Device.dwWidth;
-			h = Device.dwHeight;
+			w = Device.dwRenderWidth;
+			h = Device.dwRenderHeight;
 		}
 
 		D3DFORMAT fmt = HW.Caps.id_vendor == 0x10DE ? D3DFMT_R32F : D3DFMT_R16F;
@@ -970,7 +1085,7 @@ CRenderTarget::CRenderTarget()
 
 	//if (RImplementation.o.ssao_blur_on)
 	//{
-	//	u32		w = Device.dwWidth, h = Device.dwHeight;
+	//	u32		w = Device.dwRenderWidth, h = Device.dwRenderHeight;
 	//	rt_ssao_temp.create			(r2_RT_ssao_temp, w, h, D3DFMT_G16R16F, SampleCount);
 	//	s_ssao.create				(b_ssao, "r2\\ssao");
 
@@ -988,7 +1103,7 @@ CRenderTarget::CRenderTarget()
 	// HDAO
 	if (RImplementation.o.ssao_hdao && RImplementation.o.ssao_ultra)
 	{
-		u32 w = Device.dwWidth, h = Device.dwHeight;
+		u32 w = Device.dwRenderWidth, h = Device.dwRenderHeight;
 		rt_ssao_temp.create(r2_RT_ssao_temp, w, h, D3DFMT_R16F, 1, true);
 		s_hdao_cs.create(b_hdao_cs, "r2\\ssao");
 		if (RImplementation.o.dx10_msaa)
@@ -1035,8 +1150,8 @@ CRenderTarget::CRenderTarget()
 		// Testure for async sreenshots
 		{
 			D3D_TEXTURE2D_DESC desc;
-			desc.Width = Device.dwWidth;
-			desc.Height = Device.dwHeight;
+			desc.Width = m_upscale_output_w; // copy of the backbuffer
+			desc.Height = m_upscale_output_h;
 			desc.MipLevels = 1;
 			desc.ArraySize = 1;
 			desc.SampleDesc.Count = 1;
@@ -1306,7 +1421,26 @@ CRenderTarget::CRenderTarget()
 
 				HW.pContext->CopySubresourceRegion(t_noise_surf_mipped, 0, 0, 0, 0, t_noise_surf[0], 0, 0);
 
+#ifdef USE_DX12
+				// No D3DX11: the mips point-filtered on the CPU from the level 0 data, as D3DX10_FILTER_POINT
+				xr_vector<u32> mip_src, mip_dst;
+				mip_src.assign(tempData[0], tempData[0] + TEX_jitter * TEX_jitter);
+				u32 mip_w = TEX_jitter, mip_h = TEX_jitter;
+				for (UINT level = 1; mip_w > 1 || mip_h > 1; level++)
+				{
+					const u32 dw = _max(mip_w / 2, 1u), dh = _max(mip_h / 2, 1u);
+					mip_dst.resize(dw * dh);
+					for (u32 y = 0; y < dh; y++)
+						for (u32 x = 0; x < dw; x++)
+							mip_dst[y * dw + x] = mip_src[_min(y * 2, mip_h - 1) * mip_w + _min(x * 2, mip_w - 1)];
+					HW.pContext->UpdateSubresource(t_noise_surf_mipped, level, nullptr, mip_dst.data(), UINT(dw * sizeof(u32)), 0);
+					mip_src.swap(mip_dst);
+					mip_w = dw;
+					mip_h = dh;
+				}
+#else
 				D3DX11FilterTexture(HW.pContext, t_noise_surf_mipped, 0, D3DX10_FILTER_POINT);
+#endif
 			}
 		}
 	}
@@ -1320,9 +1454,146 @@ CRenderTarget::CRenderTarget()
 	s_menu.create("distort");
 	g_menu.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.QuadIB);
 
+	// Upscaler: depth readable by the upscaler, upscaled color and the final pass reading it
+	if (m_upscale_enabled)
+	{
+		rt_upscale_depth.create(r4_RT_upscale_depth, m_upscale_render_w, m_upscale_render_h, D3DFMT_D24S8);
+		rt_upscale_output.create(r4_RT_upscale_output, m_upscale_output_w, m_upscale_output_h, D3DFMT_A16B16G16R16F, 1, true);
+		rt_upscale_overlay.create(r4_RT_upscale_overlay, m_upscale_output_w, m_upscale_output_h, D3DFMT_A16B16G16R16F, 1);
+		extern int ps_r4_upscaler_scope_late;
+		if (ps_r4_upscaler_scope_late)
+		{
+			rt_upscale_lens_src.create("$user$nextray_lens_src", m_upscale_output_w, m_upscale_output_h, D3DFMT_A16B16G16R16F, 1);
+			rt_upscale_lens_depth.create("$user$nextray_lens_depth", m_upscale_output_w, m_upscale_output_h, D3DFMT_D24S8);
+		}
+		b_postprocess_upscaled = xr_new<CBlender_postprocess_upscaled>();
+		s_postprocess_upscaled.create(b_postprocess_upscaled, "r4\\postprocess_upscaled");
+
+		Device.dwRenderWidth = m_upscale_output_w;
+		Device.dwRenderHeight = m_upscale_output_h;
+	}
+	g_svp_keep_main_prev = m_upscale_enabled;
+
+	// Sample scene textures as sharp as at output resolution (NVIDIA and AMD recommend log2(render / output)),
+	// applied by phase_scene_begin
+	r__upscaler_mip_bias = m_upscale_enabled ? log2f(float(m_upscale_render_w) / float(m_upscale_output_w)) : 0.f;
+
 	//
-	dwWidth = Device.dwWidth;
-	dwHeight = Device.dwHeight;
+	dwWidth = Device.dwRenderWidth;
+	dwHeight = Device.dwRenderHeight;
+}
+
+void upscale_mask_release();
+
+int ps_r4_post_pingpong = 1;
+
+void CRenderTarget::post_chain_begin()
+{
+	m_post_chain = ps_r4_post_pingpong && !RImplementation.o.dx10_msaa && rt_Color->dwWidth == rt_Generic_0->dwWidth &&
+		rt_Color->dwHeight == rt_Generic_0->dwHeight && rt_Color->fmt == rt_Generic_0->fmt;
+	m_post_swaps = 0;
+}
+
+// Exchanges the GPU resources (and sizes) of two render targets; their names, and so the shaders that bind them by
+// name, stay. The backend forgets both textures' bindings so their next use binds the exchanged views
+static void swap_rt_resources(CRT* a, CRT* b)
+{
+	std::swap(a->pSurface, b->pSurface);
+	std::swap(a->pRT, b->pRT);
+	std::swap(a->pZRT, b->pZRT);
+	std::swap(a->pUAView, b->pUAView);
+	std::swap(a->dwWidth, b->dwWidth);
+	std::swap(a->dwHeight, b->dwHeight);
+	a->pTexture->surface_swap(*b->pTexture);
+	RCache.forget_texture(&*a->pTexture);
+	RCache.forget_texture(&*b->pTexture);
+}
+
+void CRenderTarget::post_result(ref_rt& dest)
+{
+	if (!m_post_chain || &dest != &rt_Color)
+	{
+		// Through the textures, as before the post chain: after an upscaler (phase_screen_overlays_upscaled)
+		// rt_Generic_0's texture is the upscaled image and dest the output sized overlay target, while
+		// rt_Generic_0->pSurface stays the render resolution one (copying there lost the overlay: a red screen with
+		// night vision under FSR)
+		ID3DBaseTexture* to = rt_Generic_0->pTexture->surface_get();
+		ID3DBaseTexture* from = dest->pTexture->surface_get();
+		HW.pContext->CopyResource(to, from);
+		_RELEASE(to);
+		_RELEASE(from);
+		return;
+	}
+	swap_rt_resources(&*rt_Generic_0, &*rt_Color);
+	m_post_swaps++;
+}
+
+int ps_r4_upscaler_nvg_blur = 1;
+
+bool CRenderTarget::upscale_blur_targets()
+{
+	const u32 w = m_upscale_output_w, h = m_upscale_output_h;
+	if (w < 16 || h < 16)
+		return false;
+	if (m_blur_out[0] && m_blur_out_w == w && m_blur_out_h == h)
+		return true;
+	static const char* names[6] = { "$user$blur_h_2_out", "$user$blur_2_out", "$user$blur_h_4_out", "$user$blur_4_out",
+		"$user$blur_h_8_out", "$user$blur_8_out" };
+	for (u32 i = 0; i < 6; i++)
+	{
+		const u32 div = 2u << (i / 2);
+		m_blur_out[i].destroy();
+		m_blur_out[i].create(names[i], w / div, h / div, D3DFMT_A8R8G8B8);
+	}
+	m_blur_out_w = w;
+	m_blur_out_h = h;
+	return true;
+}
+
+int ps_r4_upscaler_nvg_res = 1;
+
+bool CRenderTarget::upscale_position_target()
+{
+	const u32 w = m_upscale_output_w, h = m_upscale_output_h;
+	if (w < 16 || h < 16)
+		return false;
+	if (m_position_out && m_position_out->dwWidth == w && m_position_out->dwHeight == h)
+		return true;
+	m_position_out.destroy();
+	m_position_out.create("$user$position_out", w, h, D3DFMT_A16B16G16R16F);
+	return !!m_position_out;
+}
+
+void CRenderTarget::swap_position_target() { swap_rt_resources(&*rt_Position, &*m_position_out); }
+
+void CRenderTarget::swap_blur_targets()
+{
+	ref_rt* blur[6] = { &rt_blur_h_2, &rt_blur_2, &rt_blur_h_4, &rt_blur_4, &rt_blur_h_8, &rt_blur_8 };
+	for (u32 i = 0; i < 6; i++)
+		swap_rt_resources(&**blur[i], &*m_blur_out[i]);
+}
+
+// Both targets end the chain holding the result, on their own resources (the same state as after the copies)
+void CRenderTarget::post_chain_end()
+{
+	if (m_post_chain && m_post_swaps)
+	{
+		HW.pContext->CopyResource(rt_Color->pSurface, rt_Generic_0->pSurface);
+		if (m_post_swaps & 1)
+		{
+			m_post_chain = true;
+			post_result(rt_Color); // back to their own resources, both now hold the result
+		}
+	}
+	m_post_chain = false;
+	m_post_swaps = 0;
+}
+
+ref_rt& CRenderTarget::overlay_target()
+{
+	if (m_overlay_target)
+		return *m_overlay_target;
+	return RImplementation.o.dx10_msaa ? rt_Generic : rt_Color;
 }
 
 void CRenderTarget::phase_ui_3d_icons_postprocess()
@@ -1352,6 +1623,13 @@ void CRenderTarget::phase_ui_3d_icons_postprocess()
 
 CRenderTarget::~CRenderTarget()
 {
+	upscale_end_scene();
+	upscale_mask_release();
+	if (m_upscaler)
+		m_upscaler->ReleaseFeature();
+	g_svp_keep_main_prev = false;
+	xr_delete(b_postprocess_upscaled);
+
 	_RELEASE(t_ss_async);
 
 	// Textures
@@ -1496,8 +1774,8 @@ void CRenderTarget::reset_light_marker(bool bResetStencil)
 	if (bResetStencil)
 	{
 		u32 Offset;
-		float _w = float(Device.dwWidth);
-		float _h = float(Device.dwHeight);
+		float _w = float(Device.dwRenderWidth);
+		float _h = float(Device.dwRenderHeight);
 		u32 C = color_rgba(255, 255, 255, 255);
 		float eps = 0;
 		float _dw = 0.5f;

@@ -7131,6 +7131,12 @@
     <ClInclude Include="UICursor.h">
       <Filter>UI\Cursor</Filter>
     </ClInclude>
+    <ClInclude Include="camera_flight.h">
+      <Filter>Core\Common\Console Commands</Filter>
+    </ClInclude>
+    <ClInclude Include="gamepad.h">
+      <Filter>UI\Cursor</Filter>
+    </ClInclude>
     <ClInclude Include="ui\UIGameTutorial.h">
       <Filter>UI\Tutorial</Filter>
     </ClInclude>
@@ -9769,6 +9775,9 @@
     <ClCompile Include="console_commands.cpp">
       <Filter>Core\Common\Console Commands</Filter>
     </ClCompile>
+    <ClCompile Include="camera_flight.cpp">
+      <Filter>Core\Common\Console Commands</Filter>
+    </ClCompile>
     <ClCompile Include="console_commands_mp.cpp">
       <Filter>Core\Common\Console Commands</Filter>
     </ClCompile>
@@ -10861,6 +10870,9 @@
     <ClCompile Include="UICursor.cpp">
       <Filter>UI\Cursor</Filter>
     </ClCompile>
+    <ClCompile Include="gamepad.cpp">
+      <Filter>UI\Cursor</Filter>
+    </ClCompile>
     <ClCompile Include="ui\UIGameTutorial.cpp">
       <Filter>UI\Tutorial</Filter>
     </ClCompile>
@@ -11128,6 +11140,11 @@
     <ClCompile Include="script_imgui_script.cpp">
       <Filter>UI\Common\ImGui</Filter>
     </ClCompile>
+    <ClCompile Include="map_manager_script.cpp">
+      <Filter>Core\Client\Objects\tasks_info_dialogs\map</Filter>
+    </ClCompile>
+    <ClCompile Include="searchlight_script.cpp" />
+    <ClCompile Include="searchlight_struct.cpp" />
     <ClCompile Include="player_hud_legs.cpp">
       <Filter>Core\Client\Objects\items &amp; weapons\HudItem</Filter>
     </ClCompile>

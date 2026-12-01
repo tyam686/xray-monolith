@@ -92,13 +92,7 @@ void CGameObject::init()
 void CGameObject::Load(LPCSTR section)
 {
 	inherited::Load(section);
-	ISpatial* self = smart_cast<ISpatial*>(this);
-	if (self)
-	{
-		// #pragma todo("to Dima: All objects are visible for AI ???")
-		// self->spatial.type	|=	STYPE_VISIBLEFORAI;	
-		self->spatial.type &= ~STYPE_REACTTOSOUND;
-	}
+	SpatialComponent->spatial.type &= ~STYPE_REACTTOSOUND;
 }
 
 void CGameObject::reinit()
@@ -137,8 +131,12 @@ void CGameObject::net_Destroy()
 	xr_delete(m_ini_file);
 
 	m_script_clsid = -1;
-	if (Visual() && smart_cast<IKinematics*>(Visual()))
-		smart_cast<IKinematics*>(Visual())->Callback(0, 0);
+    if (Visual() && Visual()->dcast_PKinematics())
+    {
+        IKinematics* K = Visual()->dcast_PKinematics();
+        K->Callback(0, 0);
+        ::Render->remove_SkeletonWallmarksFromObject(K);
+    }
 
 	if (m_instance_holder) m_instance_holder->ClearModelInstance();
 
@@ -284,6 +282,7 @@ BOOL CGameObject::net_Spawn(CSE_Abstract* DC)
 	const CSE_Visual* visual = smart_cast<const CSE_Visual*>(E);
 	if (visual)
 	{
+		PROF_EVENT("CGameObject::net_Spawn: visual");
 		auto visualName = visual_name(E);
 
 		// If model doesn't exist, and object config has "visual" field, try to update the model
@@ -299,8 +298,7 @@ BOOL CGameObject::net_Spawn(CSE_Abstract* DC)
 
 		if (visual->flags.test(CSE_Visual::flObstacle))
 		{
-			ISpatial* self = smart_cast<ISpatial*>(this);
-			self->spatial.type |= STYPE_OBSTACLE;
+			SpatialComponent->spatial.type |= STYPE_OBSTACLE;
 		}
 	}
 
@@ -386,18 +384,24 @@ BOOL CGameObject::net_Spawn(CSE_Abstract* DC)
 	{
 		m_server_flags = O->m_flags;
 		if (O->m_flags.is(CSE_ALifeObject::flVisibleForAI))
-			spatial.type |= STYPE_VISIBLEFORAI;
+			SpatialComponent->spatial.type |= STYPE_VISIBLEFORAI;
 		else
-			spatial.type = (spatial.type | STYPE_VISIBLEFORAI) ^ STYPE_VISIBLEFORAI;
+			SpatialComponent->spatial.type = (SpatialComponent->spatial.type | STYPE_VISIBLEFORAI) ^ STYPE_VISIBLEFORAI;
 	}
 
-	reload(*cNameSect());
-	if (!g_dedicated_server)
-		CScriptBinder::reload(*cNameSect());
+	{
+		PROF_EVENT("CGameObject::net_Spawn: reload");
+		reload(*cNameSect());
+		if (!g_dedicated_server)
+			CScriptBinder::reload(*cNameSect());
+	}
 
-	reinit();
-	if (!g_dedicated_server)
-		CScriptBinder::reinit();
+	{
+		PROF_EVENT("CGameObject::net_Spawn: reinit");
+		reinit();
+		if (!g_dedicated_server)
+			CScriptBinder::reinit();
+	}
 #ifdef DEBUG
 	if(ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject)&&stricmp(PH_DBG_ObjectTrackName(),*cName())==0)
 	{
@@ -434,6 +438,16 @@ BOOL CGameObject::net_Spawn(CSE_Abstract* DC)
 			if (l_tpALifeObject && ai().game_graph().valid_vertex_id(l_tpALifeObject->m_tGraphID))
 				ai_location().game_vertex(l_tpALifeObject->m_tGraphID);
 
+			if (!_valid(Position()))
+			{
+				Fvector vertex_pos = ai().level_graph().vertex_position(ai_location().level_vertex_id());
+				Msg("! [%s]: %s has invalid Position[%f,%f,%f] level_vertex_id[%u][%f,%f,%f]", __FUNCTION__, cName().c_str(), Position().x, Position().y, Position().z, ai_location().level_vertex_id(), vertex_pos.x, vertex_pos.y, vertex_pos.z);
+				Position().set(vertex_pos);
+				CSE_ALifeObject* const se_obj = smart_cast<CSE_ALifeObject*>(E);
+				if (se_obj != nullptr)
+					se_obj->o_Position.set(Position());
+			}
+
 			validate_ai_locations(false);
 
 			// validating position
@@ -458,11 +472,17 @@ BOOL CGameObject::net_Spawn(CSE_Abstract* DC)
 			}
 		}
 	}
-	inherited::net_Spawn(DC);
+	{
+		PROF_EVENT("CGameObject::net_Spawn: CObject");
+		inherited::net_Spawn(DC);
+	}
 
 	m_bObjectRemoved = false;
 
-	spawn_supplies();
+	{
+		PROF_EVENT("CGameObject::net_Spawn: supplies");
+		spawn_supplies();
+	}
 #ifdef DEBUG
 	if(ph_dbg_draw_mask1.test(ph_m1_DbgTrackObject)&&stricmp(PH_DBG_ObjectTrackName(),*cName())==0)
 	{
@@ -470,10 +490,13 @@ BOOL CGameObject::net_Spawn(CSE_Abstract* DC)
 	}
 	BOOL ret =CScriptBinder::net_Spawn(DC);
 #else
-	::luabind::functor<void> funct;
-	if (ai().script_engine().functor("_G.CGameObject_NetSpawn", funct))
 	{
-		funct(this->lua_game_object());
+		PROF_EVENT("CGameObject::net_Spawn: CGameObject_NetSpawn");
+		::luabind::functor<void> funct;
+		if (ai().script_engine().functor("_G.CGameObject_NetSpawn", funct))
+		{
+			funct(this->lua_game_object());
+		}
 	}
 	return (CScriptBinder::net_Spawn(DC));
 #endif
@@ -631,7 +654,7 @@ void CGameObject::setup_parent_ai_locations(bool assign_position)
 {
 	//	CGameObject				*l_tpGameObject	= static_cast<CGameObject*>(H_Root());
 	VERIFY(H_Parent());
-	CGameObject* l_tpGameObject = static_cast<CGameObject*>(H_Parent());
+	CGameObject* l_tpGameObject = H_Parent()->cast_game_object();
 	VERIFY(l_tpGameObject);
 
 	// get parent's position
@@ -707,7 +730,7 @@ void CGameObject::validate_ai_locations(bool decrement_reference)
 
 void CGameObject::spatial_move()
 {
-	if (H_Parent())
+	if (H_Parent() && !getVisible() && !getEnabled())
 		setup_parent_ai_locations();
 	else if (Visual())
 		validate_ai_locations();
@@ -752,30 +775,24 @@ void			CGameObject::dbg_DrawSkeleton	()
 }
 #endif
 
-void CGameObject::renderable_Render()
+void CGameObject::renderable_Render(IDSGraphManager* DM)
 {
-	inherited::renderable_Render();
-
-    if (m_instance_holder && !m_instance_holder->ModelInstanceMultirender()) return;
-
-	::Render->set_Transform(&XFORM());
-	::Render->add_Visual(Visual());
+	inherited::renderable_Render(DM);
+	if (m_instance_holder && !m_instance_holder->ModelInstanceMultirender()) return;
+	DM->add_Dynamic(Visual(), &XFORM());
 	Visual()->getVisData().hom_frame = Device.dwFrame;
-	RenderAttachments();
+	RenderAttachments(DM);
 }
 
-void CGameObject::RenderAttachments()
+void CGameObject::RenderAttachments(IDSGraphManager* DM)
 {
-		for (auto& pair : m_script_attachments)
-		{
-			script_attachment* att = pair.second;
-		if (att->GetType() != eSA_World) continue;
-
-        att->UpdateXFORM(Visual()->dcast_PKinematics(), &XFORM());
-		att->renderable_Render();
-					att->RenderUI();
-			}
-		}
+    for (auto& pair : m_script_attachments)
+    {
+        script_attachment* att = pair.second;
+        if (att->GetType() != eSA_World) continue;
+        att->Render(Visual() ? Visual()->dcast_PKinematics() : nullptr, XFORM(), DM);
+    }
+}
 
 static void update_visbox(IKinematics* k)
 {
@@ -1101,6 +1118,7 @@ void CGameObject::DestroyObject()
 
 void CGameObject::shedule_Update(u32 dt)
 {
+	PROF_EVENT(PROF_CAT(GameLogic));
 	//уничтожить
 	if (NeedToDestroyObject())
 	{
@@ -1310,6 +1328,8 @@ void CGameObject::UpdateCL()
 	{
         script_attachment* att = pair.second;
         att->Update();
+		if (att->GetType() == eSA_World && !m_instance_holder)
+			att->UpdateXFORM(Visual() ? Visual()->dcast_PKinematics() : nullptr, &XFORM());
 	}
 
 	if (H_Parent())
@@ -1336,7 +1356,7 @@ void CGameObject::DBGDrawPhysicsShell()
 	CPhysicsShell* shell;
 	CPhysicsShellHolder* holder = cast_physics_shell_holder();
 	if (!holder) return;
-	
+
 	shell = holder->m_pPhysicsShell;
 	if (!shell) return;
 

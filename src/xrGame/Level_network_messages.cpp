@@ -7,6 +7,7 @@
 #include "net_queue.h"
 //#include "Physics.h"
 #include "xrServer.h"
+#include "../xrEngine/x_ray.h"
 #include "Actor.h"
 #include "Artefact.h"
 #include "game_cl_base_weapon_usage_statistic.h"
@@ -58,6 +59,7 @@ static bool SimmulateNetworkLag()
 
 void CLevel::ClientReceive()
 {
+	PROF_EVENT("CLevel::ClientReceive", PROF_CAT(Network));
 	m_dwRPC = 0;
 	m_dwRPS = 0;
 
@@ -310,9 +312,36 @@ void CLevel::ClientReceive()
 #ifdef DEBUG
 				Msg("--- Changing level message received...");
 #endif // #ifdef DEBUG
+#if XRCORE_PROFILER == PROFILER_NONE
+				// stat_next_load: from here, so unloading the old level is measured too
+				{
+					extern bool g_stat_next_load;
+					if (g_stat_next_load)
+					{
+						g_stat_next_load = false;
+						xr_prof::start_total_capture("level change to the end of the precache frames");
+					}
+				}
+#endif
                 Msg("Device.LuaGC clear");
                 Device.LuaGC.clear();
                 Device.LuaGCDebug.clear();
+
+				// fade_transitions: a level change loads behind a black screen, a saved game behind the loading screen.
+				// A level change also gets a load message right after its own (the autosave it travels with): that one
+				// keeps the black screen
+				if (m_type == M_CHANGE_LEVEL && g_fade_transitions)
+					g_screen_fade.hold_for_load();
+				else if (!g_screen_fade.loading_black())
+					g_screen_fade.cancel();
+
+				// The scripts folder listed while the old level is saved and unloaded: axr_main rescans it once the new
+				// level's scripts load (fs_prefetch_scripts)
+				{
+					extern int g_fs_prefetch_scripts;
+					if (g_fs_prefetch_scripts)
+						FS.prefetch_listing("$game_scripts$");
+				}
 
 				if (m_type == M_LOAD_GAME)
 				{

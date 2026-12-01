@@ -83,6 +83,7 @@ public:
 class ECORE_API CBackend
 {
 public:
+	u32 constants_epoch = 0; // one per frame and per scene render: per-frame constant handlers run once in it
 #if defined(USE_DX10) || defined(USE_DX11)
 	enum MaxTextures
 	{
@@ -134,6 +135,9 @@ public:
 	ref_cbuffer m_aDomainConstants[MaxCBuffers];
 	ref_cbuffer m_aComputeConstants[MaxCBuffers];
 #	endif
+	// The buffers bound by the current constant table (set_Constants), flushed before each draw
+	dx10ConstantBuffer* m_bound_cbuffers[6 * MaxCBuffers];
+	u32 m_bound_cbuffers_count = 0;
 	D3D_PRIMITIVE_TOPOLOGY m_PrimitiveTopology;
 	ID3DInputLayout* m_pInputLayout;
 	DWORD dummy0; //	Padding to avoid warning	
@@ -166,9 +170,9 @@ private:
 #if defined(USE_DX10) || defined(USE_DX11)
 	ID3DGeometryShader* gs;
 #	ifdef USE_DX11
-	ID3D11HullShader* hs;
-	ID3D11DomainShader* ds;
-	ID3D11ComputeShader* cs;
+	ID3DHullShader* hs;
+	ID3DDomainShader* ds;
+	ID3DComputeShader* cs;
 #	endif
 #endif	//	USE_DX10
 
@@ -222,6 +226,18 @@ private:
 
 	void Invalidate();
 public:
+#ifdef USE_DX11
+	// Forgets that a texture is bound on any stage, so its next use binds its view again (the view changed in place)
+	void forget_texture(const CTexture* t)
+	{
+		for (CTexture*& s : textures_ps) if (s == t) s = nullptr;
+		for (CTexture*& s : textures_vs) if (s == t) s = nullptr;
+		for (CTexture*& s : textures_gs) if (s == t) s = nullptr;
+		for (CTexture*& s : textures_hs) if (s == t) s = nullptr;
+		for (CTexture*& s : textures_ds) if (s == t) s = nullptr;
+		for (CTexture*& s : textures_cs) if (s == t) s = nullptr;
+	}
+#endif
 	struct _stats
 	{
 		u32 polys;
@@ -248,24 +264,26 @@ public:
 public:
 	IC CTexture* get_ActiveTexture(u32 stage)
 	{
-		if (stage < CTexture::rstVertex) return textures_ps[stage];
-		else if (stage < CTexture::rstGeometry) return textures_vs[stage - CTexture::rstVertex];
+		CTexture* T = NULL;
+		if (stage < CTexture::rstVertex) T = textures_ps[stage];
+		else if (stage < CTexture::rstGeometry) T = textures_vs[stage - CTexture::rstVertex];
 #ifdef USE_DX10
-		else return textures_gs[stage - CTexture::rstGeometry];
+		else T = textures_gs[stage - CTexture::rstGeometry];
 #elif USE_DX11
-		else if (stage < CTexture::rstHull) return textures_gs[stage - CTexture::rstGeometry];
-		else if (stage < CTexture::rstDomain) return textures_hs[stage - CTexture::rstHull];
-		else if (stage < CTexture::rstCompute) return textures_ds[stage - CTexture::rstDomain];
-		else if (stage < CTexture::rstInvalid) return textures_cs[stage - CTexture::rstCompute];
+		else if (stage < CTexture::rstHull) T = textures_gs[stage - CTexture::rstGeometry];
+		else if (stage < CTexture::rstDomain) T = textures_hs[stage - CTexture::rstHull];
+		else if (stage < CTexture::rstCompute) T = textures_ds[stage - CTexture::rstDomain];
+		else if (stage < CTexture::rstInvalid) T = textures_cs[stage - CTexture::rstCompute];
 		else
 		{
 			VERIFY(!"Invalid texture stage");
-			return 0;
 		}
-#else	//	USE_DX10
-		VERIFY(!"Invalid texture stage");
-		return 0;
-#endif	//	USE_DX10
+#endif
+		while (T&&!T->flags.bLoaded)
+		{
+			SwitchToThread();
+		}
+		return T;
 	}
 
 #if defined(USE_DX10) || defined(USE_DX11)
@@ -328,13 +346,13 @@ public:
 	ICF void set_GS(ref_gs& _gs) { set_GS(_gs->gs, _gs->cName.c_str()); }
 
 #	ifdef USE_DX11
-	ICF void set_HS(ID3D11HullShader* _hs, LPCSTR _n = 0);
+	ICF void set_HS(ID3DHullShader* _hs, LPCSTR _n = 0);
 	ICF void set_HS(ref_hs& _hs) { set_HS(_hs->sh, _hs->cName.c_str()); }
 
-	ICF void set_DS(ID3D11DomainShader* _ds, LPCSTR _n = 0);
+	ICF void set_DS(ID3DDomainShader* _ds, LPCSTR _n = 0);
 	ICF void set_DS(ref_ds& _ds) { set_DS(_ds->sh, _ds->cName.c_str()); }
 
-	ICF void set_CS(ID3D11ComputeShader* _cs, LPCSTR _n = 0);
+	ICF void set_CS(ID3DComputeShader* _cs, LPCSTR _n = 0);
 	ICF void set_CS(ref_cs& _cs) { set_CS(_cs->sh, _cs->cName.c_str()); }
 #	endif
 
@@ -441,6 +459,9 @@ public:
 #endif	//	USE_DX10
 
 	ICF void Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC);
+#ifdef USE_DX11
+	ICF void RenderInstanced(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC, u32 instances);
+#endif
 	ICF void Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC);
 
 #ifdef USE_DX11

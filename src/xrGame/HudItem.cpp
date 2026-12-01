@@ -123,10 +123,10 @@ void CHudItem::PlaySound(LPCSTR alias, const Fvector& position, u8 index)
 
 //-Alundaio
 
-void CHudItem::renderable_Render()
+void CHudItem::renderable_Render(IDSGraphManager* DM)
 {
 	UpdateXForm();
-	BOOL _hud_render = ::Render->get_HUD() && GetHUDmode();
+	BOOL _hud_render = DM->get_HUD() && GetHUDmode();
 
 	if (_hud_render && !IsHidden())
 	{
@@ -135,16 +135,18 @@ void CHudItem::renderable_Render()
 	{
 		if (!object().H_Parent() || (!_hud_render && !IsHidden()))
 		{
-			on_renderable_Render();
+			on_renderable_Render(DM);
 			debug_draw_firedeps();
 		}
 		else if (object().H_Parent())
 		{
 			CInventoryOwner* owner = smart_cast<CInventoryOwner*>(object().H_Parent());
-			VERIFY(owner);
-			CInventoryItem* self = smart_cast<CInventoryItem*>(this);
-			if (owner->attached(self))
-				on_renderable_Render();
+            if (owner)
+            {
+                CInventoryItem* self = smart_cast<CInventoryItem*>(this);
+                if (owner->attached(self))
+                    on_renderable_Render(DM);
+            }			
 		}
 	}
 }
@@ -957,10 +959,19 @@ attachable_hud_item* CHudItem::HudItemData()
 
 	if (!m_attachable)
 	{
+		const u64 t0 = g_bEnableStatGather ? CPU::QPC() : 0;
 		current_player_hud_sect = hud_sect;
 		m_attachable = xr_new<attachable_hud_item>(g_player_hud);
 		m_attachable->m_parent_hud_item = this;
 		m_attachable->load(hud_sect);
+		// A slow one to the log (stat_frame_pacing): its HUD model loaded, and whose item it is
+		if (t0)
+		{
+			const double ms = double(CPU::QPC() - t0) * 1000.0 / double(CPU::qpc_freq);
+			if (ms > 5.0 && has_object())
+				Msg("* [HUD] %.1f ms: %s's HUD data (%s), %s", ms, object().cNameSect().c_str(), hud_sect.c_str(),
+				    object().H_Parent() && object().H_Parent()->ID() == 0 ? "the actor's" : "not the actor's");
+		}
 	}
 
 	return m_attachable;
@@ -1221,7 +1232,7 @@ CAnonHudItem::~CAnonHudItem() { }
 
 void CAnonHudItem::UpdateXForm() { }
 
-void CAnonHudItem::on_renderable_Render() { }
+void CAnonHudItem::on_renderable_Render(IDSGraphManager* DM) { }
 
 void VisualCallbackHud(IKinematics* tpKinematics)
 {

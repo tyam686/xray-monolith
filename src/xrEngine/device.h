@@ -1,5 +1,3 @@
-﻿#ifndef xr_device
-#define xr_device
 #pragma once
 
 // Note:
@@ -10,6 +8,7 @@
 //class ENGINE_API CGammaControl;
 
 #include "pure.h"
+#include "../xrCore/xrSyncronize.h"
 //#include "hw.h"
 #include "../xrcore/ftimer.h"
 #include "stats.h"
@@ -32,7 +31,7 @@ constexpr float UI_3D_ICON_DISTANCE = 10.f;
 #define DEVICE_RESET_PRECACHE_FRAME_COUNT 10
 
 // demonized: toggle bone optimization
-#define OPTIMIZE_CALCULATE_BONES
+//#define OPTIMIZE_CALCULATE_BONES
 
 #include "../Include/xrRender/FactoryPtr.h"
 #include "../Include/xrRender/RenderDeviceRender.h"
@@ -43,8 +42,6 @@ constexpr float UI_3D_ICON_DISTANCE = 10.f;
 #endif // #ifdef INGAME_EDITOR
 
 class engine_impl;
-
-#pragma pack(push,4)
 
 class IRenderDevice
 {
@@ -59,6 +56,11 @@ class ENGINE_API CRenderDeviceData
 public:
 	u32 dwWidth;
 	u32 dwHeight;
+	// Size the renderer draws at. Equals dwWidth/dwHeight, except while an upscaler (DLSS/FSR) renders
+	// the 3D scene below output resolution. Only the renderer reads it: game logic runs in parallel
+	// with rendering and must keep seeing the real screen size in dwWidth/dwHeight.
+	u32 dwRenderWidth;
+	u32 dwRenderHeight;
 	u32 clientWidth;
 	u32 clientHeight;
 
@@ -82,18 +84,30 @@ public:
 	Fvector vCameraTop;
 	Fvector vCameraRight;
 
+	// demonized: Cam has fixed 83 fov, Hud is psHUD_FOV * 83.f
 	Fmatrix mView;
+	Fmatrix mViewHud;
+	Fmatrix mViewCam;
 	Fmatrix mProject;
 	Fmatrix mProjectHud;
-	Fmatrix mProjectCamAttached;
-	Fmatrix mProject3DIcons;
+	Fmatrix mProjectCam;
 	Fmatrix mFullTransform;
 	Fmatrix mFullTransformHud;
+	Fmatrix mFullTransformCam;
+	Fmatrix mProjectCamAttached;
+	Fmatrix mProject3DIcons;
 	Fmatrix mFullTransformCamAttached;
 	Fmatrix mFullTransform3DIcons;
 
 	Fmatrix mView_prev;
+	Fmatrix mViewHud_prev;
+	Fmatrix mViewCam_prev;
 	Fmatrix mProject_prev;
+	Fmatrix mProjectHud_prev;
+	Fmatrix mProjectCam_prev;
+	Fmatrix mFullTransform_prev;
+	Fmatrix mFullTransformHud_prev;
+	Fmatrix mFullTransformCam_prev;
 
 	Fvector4 wind_anim_prev;
 	Fvector4 wind_anim_saved;
@@ -140,7 +154,6 @@ class ENGINE_API CRenderDeviceBase :
 public:
 };
 
-#pragma pack(pop)
 // refs
 class ENGINE_API CRenderDevice : public CRenderDeviceBase
 {
@@ -230,7 +243,20 @@ public:
 	//CRegistrator <pureFrame > seqFrame;
 	CRegistrator<pureFrame> seqFrameMT;
 	CRegistrator<pureDeviceReset> seqDeviceReset;
-	xr_vector<fastdelegate::FastDelegate0<>> seqParallel;
+	xr_vector<xr_delegate<void()>> seqParallel;
+
+	// ForserX: Pre-Render sequence
+	xr_vector<xr_delegate<void()>> seqParallelRender;
+	xr_vector<xr_delegate<void()>> seqParallelBeforRender;
+
+	// seqParallelBeforRender is filled from the particle worker thread
+	// (CParticleGroup::SItem::OnFrame) and drained on the main thread in
+	// CRenderDevice::on_idle(). Guard every access with this section.
+	// Same pattern as CEventAPI::CS and CEffect_Rain::rainCS.
+	xrCriticalSection seqParallelBeforRenderCS;
+
+	xr_delegate<void()> ParticleWorkerCallback;
+	xr_delegate<void()> ModelDefferClear;
 
 	bool isRendering;
 
@@ -246,7 +272,7 @@ public:
 		u64 present[2];
 		u64 join[2];
 		u64 task[task_count][2];
-		// Ticks the render thread spun on the occlusion and sync readbacks
+		// Ticks the render thread spun on GPU readbacks, none block in this renderer
 		u64 wait;
 		bool presented;
 	};
@@ -256,8 +282,8 @@ public:
 	// LuaGC
 	int LuaGCCount;
 	bool LuaGCDone;
-	fastdelegate::FastDelegate0<int> LuaGC;
-	fastdelegate::FastDelegate0<void> LuaGCDebug;
+    xr_delegate<int()> LuaGC;
+    xr_delegate<void()> LuaGCDebug;
 
 	// Dependent classes
 	//CResourceManager* Resources;
@@ -302,8 +328,7 @@ public:
         m_engine(0)
 #endif // #ifdef INGAME_EDITOR
 #ifdef PROFILE_CRITICAL_SECTIONS
-        ,mt_csEnter(MUTEX_PROFILE_ID(CRenderDevice::mt_csEnter))
-        ,mt_csLeave(MUTEX_PROFILE_ID(CRenderDevice::mt_csLeave))
+        
 #endif // #ifdef PROFILE_CRITICAL_SECTIONS
 	{
 		m_hWnd = NULL;
@@ -316,7 +341,7 @@ public:
 		
 		m_SecondViewport.SetSVPActive(false);
 		m_SecondViewport.SetSVPFrameDelay(2);
-		m_SecondViewport.isCamReady = false;			
+		m_SecondViewport.isCamReady = false;
 	};
 
 	void Pause(BOOL bOn, BOOL bTimer, BOOL bSound, LPCSTR reason);
@@ -466,13 +491,11 @@ public:
 	}
 
 	// Multi-threading
-	xrCriticalSection mt_csEnter;
-	xrCriticalSection mt_csLeave;
-	volatile BOOL mt_bMustExit;
+	xr_task_group secondary_tasks;
 
-	ICF void remove_from_seq_parallel(const fastdelegate::FastDelegate0<>& delegate)
+	ICF void remove_from_seq_parallel(const xr_delegate<void()>& delegate)
 	{
-		xr_vector<fastdelegate::FastDelegate0<>>::iterator I = std::find(
+		xr_vector<xr_delegate<void()>>::iterator I = std::find(
 			seqParallel.begin(),
 			seqParallel.end(),
 			delegate
@@ -543,6 +566,7 @@ private:
 };
 
 extern ENGINE_API CRenderDevice Device;
+extern ENGINE_API CRenderDevice* DevicePtr;
 
 #ifndef _EDITOR
 #define RDEVICE Device
@@ -555,9 +579,47 @@ extern ENGINE_API float refresh_rate;
 #endif // ECO_RENDER
 
 extern ENGINE_API bool g_bBenchmark;
+// Set by the renderer while an upscaler (DLSS / FSR) is active: second viewport (3D scope) frames don't overwrite
+// the previous-frame camera, so motion vectors of the next main frame stay valid
+extern ENGINE_API bool g_svp_keep_main_prev;
+// Set by the renderer while the performance overlay needs the engine frame timers (rs_stats collects them too)
+extern ENGINE_API bool g_stats_gather_timers;
+extern ENGINE_API float g_msg_loop_ms;
+extern ENGINE_API u32 g_msg_loop_count;
+extern ENGINE_API u32 g_mouse_events;
+extern ENGINE_API float g_input_kb_ms;
+extern ENGINE_API float g_input_mouse_ms;
+extern ENGINE_API float g_input_mouse_read_ms;
+// The frame's secondary tasks, ms each (stat_frame_pacing's CSV): the main thread's wait for them after Present, then
+// each task. Set while the frame runs, final once the next frame starts
+enum EMtTimer
+{
+	mt_t_wait, mt_t_rain_particles, mt_t_parallel_render, mt_t_bones, mt_t_hud, mt_t_sound, mt_t_scheduler, mt_t_parallel,
+	mt_t_lua_gc, mt_t_frame_mt,
+	// seqParallel's jobs (xrGame), summed over the frame
+	mt_t_alife, mt_t_level_scripts, mt_t_map, mt_t_level_sounds, mt_t_stalker_items, mt_t_paths, mt_t_count
+};
+extern ENGINE_API float g_mt_ms[mt_t_count];
+#define MT_TIMER_NAMES "mt_wait_ms,mt_rain_particles_ms,mt_parallel_render_ms,mt_bones_ms,mt_hud_ms,mt_sound_ms,mt_scheduler_ms,mt_parallel_ms,mt_lua_gc_ms,mt_frame_mt_ms,mt_alife_ms,mt_level_scripts_ms,mt_map_ms,mt_level_sounds_ms,mt_stalker_items_ms,mt_paths_ms"
+struct mt_timed
+{
+	EMtTimer which;
+	u64 from;
+	explicit mt_timed(EMtTimer w) : which(w), from(CPU::QPC()) {}
+	~mt_timed() { g_mt_ms[which] = float(double(CPU::QPC() - from) * 1000.0 / double(CPU::qpc_freq)); }
+};
+// The same, added up: a job that runs several times a frame (from one thread at a time: seqParallel's run in turn)
+struct mt_timed_sum
+{
+	EMtTimer which;
+	u64 from;
+	explicit mt_timed_sum(EMtTimer w) : which(w), from(CPU::QPC()) {}
+	~mt_timed_sum() { g_mt_ms[which] += float(double(CPU::QPC() - from) * 1000.0 / double(CPU::qpc_freq)); }
+};
 
-typedef fastdelegate::FastDelegate0<bool> LOADING_EVENT;
+typedef xr_delegate<bool()> LOADING_EVENT;
 extern ENGINE_API xr_list<LOADING_EVENT> g_loading_events;
+extern ENGINE_API int g_dbg_freeze; // time stands still while rendering goes on (screenshot comparisons)
 
 class ENGINE_API CLoadScreenRenderer : public pureRender
 {
@@ -569,7 +631,10 @@ public:
 
 	bool b_registered;
 	bool b_need_user_input;
+
+	bool IsActive() const {
+		return b_registered;
+	}
 };
 
 extern ENGINE_API CLoadScreenRenderer load_screen_renderer;
-#endif

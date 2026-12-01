@@ -15,8 +15,8 @@ void CRenderTarget::phase_sunshafts()
 		Fvector2 uv0;
 	};
 
-	float _w = float(Device.dwWidth);
-	float _h = float(Device.dwHeight);
+	float _w = float(Device.dwRenderWidth);
+	float _h = float(Device.dwRenderHeight);
 	//float	ddw = 1.f / _w;
 	//float	ddh = 1.f / _h;
 	p0.set(.5f / _w, .5f / _h);
@@ -34,7 +34,14 @@ void CRenderTarget::phase_sunshafts()
 	In this pass generates geometry mask
 	*/
 	// Set RT's
+	// While the upscaler runs (r4_upscaler_sunshaft_smooth): the mask goes to rt_sunshafts_1 and the blend below
+	// writes rt_sunshafts_0, so the blur passes keep their read/write parity (each reads 0 and writes 1)
+#if RENDER == R_R4
+	const bool maskOverTime = upscaler_sunshaft_smooth();
+	u_setrt(maskOverTime ? rt_sunshafts_1 : rt_sunshafts_0, 0, 0, HW.pBaseZB);
+#else
 	u_setrt(rt_sunshafts_0, 0, 0, HW.pBaseZB);
+#endif
 	RCache.set_CullMode(CULL_NONE);
 	RCache.set_Stencil(FALSE);
 
@@ -58,6 +65,11 @@ void CRenderTarget::phase_sunshafts()
 	RCache.set_Element(s_sunshafts->E[0]);
 	RCache.set_Geometry(g_KD);
 	RCache.Render(D3DPT_TRIANGLELIST, Offset, 0, 4, 0, 2);
+#if RENDER == R_R4
+	// The mask comes from jittered, render-sized depth, so silhouettes change a little every frame and the radial
+	// blur spreads each change along a whole shaft; blending the frames turns the jitter into coverage instead
+	if (maskOverTime) upscaler_sunshaft_mask(Offset);
+#endif
 
 	//***FIRST PASS***
 	/*

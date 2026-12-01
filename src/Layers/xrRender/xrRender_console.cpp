@@ -118,7 +118,9 @@ xr_token screenshot_mode_token [ ] = {
 extern int psSkeletonUpdate;
 extern float r__dtex_range;
 
-Flags32 ps_r__common_flags = {/*RFLAG_NO_RAM_TEXTURES*/ }; // All renders
+//RFLAG_NO_RAM_TEXTURES
+//RFLAG_HOM_DYNAMIC
+Flags32 ps_r__common_flags = {0}; // All renders
 
 //int		ps_r__Supersample			= 1		;
 int ps_r__LightSleepFrames = 10;
@@ -143,12 +145,17 @@ float ps_r__GLOD_ssa_start = 256.f;
 float ps_r__GLOD_ssa_end = 64.f;
 float ps_r__LOD = 0.75f;
 //. float		ps_r__LOD_Power				=  1.5f	;
-float ps_r__ssaDISCARD = 3.5f; //RO
+float ps_r__ssaDISCARD = 7.f; //RO
+float ps_r__ssaDISCARD_exp = 0.5f; // demonized
+float ps_r__ssaDISCARD_fade_k = 4.0f; // demonized
 float ps_r__ssaDONTSORT = 32.f; //RO
 float ps_r__ssaHZBvsTEX = 96.f; //RO
 
 int ps_r__tf_Anisotropic = 8;
 float ps_r__tf_Mipbias = 0.0f;
+// Extra texture LOD bias while an upscaler renders below output resolution: log2(render / output).
+// Set by the renderer, added to r__tf_mipbias for scene materials (G-buffer passes).
+float r__upscaler_mip_bias = 0.0f;
 // R1
 float ps_r1_ssaLOD_A = 64.f;
 float ps_r1_ssaLOD_B = 48.f;
@@ -166,6 +173,7 @@ int ps_r1_SoftwareSkinning = 0; // r1-only
 // R2
 float ps_r2_ssaLOD_A = 64.f;
 float ps_r2_ssaLOD_B = 48.f;
+BOOL ps_r2_particle_dt = FALSE;
 
 // R2-specific
 Flags32 ps_r2_ls_flags = {
@@ -175,7 +183,7 @@ Flags32 ps_r2_ls_flags = {
 	| R2FLAG_USE_NVSTENCIL | R2FLAG_EXP_SPLIT_SCENE
 	| R2FLAG_EXP_MT_CALC | R3FLAG_DYN_WET_SURF
 	| R3FLAG_VOLUMETRIC_SMOKE
-	//| R3FLAG_MSAA 
+	//| R3FLAG_MSAA
 	//| R3FLAG_MSAA_OPT
 
 	| R2FLAG_DETAIL_BUMP
@@ -227,7 +235,7 @@ float ps_r2_ls_depth_scale = 1.00001f; // 1.00001f
 float ps_r2_ls_depth_bias = -0.001f; // -0.0001f
 float ps_r2_ls_squality = 1.0f; // 1.00f
 float ps_r2_sun_tsm_projection = 0.3f; // 0.18f
-float ps_r2_sun_tsm_bias = -0.01f; // 
+float ps_r2_sun_tsm_bias = -0.01f; //
 float ps_r2_sun_near = 20.f; // 12.0f
 
 extern float OLES_SUN_LIMIT_27_01_07; //	actually sun_far
@@ -241,18 +249,20 @@ float ps_r2_sun_lumscale = 1.0f; // 1.0f
 float ps_r2_sun_lumscale_hemi = 1.0f; // 1.0f
 float ps_r2_sun_lumscale_amb = 1.0f;
 Fvector3 ps_r2_sun_lumscale_color = { 1.f, 1.f, 1.f };
-float ps_r2_gmaterial = 2.2f; // 
+float ps_r2_gmaterial = 2.2f; //
 float ps_r2_zfill = 0.25f; // .1f
 
 float ps_r2_dhemi_sky_scale = 0.08f; // 1.5f
 float ps_r2_dhemi_light_scale = 0.2f;
 float ps_r2_dhemi_light_flow = 0.1f;
 int ps_r2_dhemi_count = 5; // 5
+int ps_r2_shadow_omnipart_vischeck = 1;
 int ps_r2_wait_sleep = 0;
 int ps_r2_qsync = 0;
 
 float ps_r2_lt_smooth = 1.f; // 1.f
 float ps_r2_slight_fade = 0.5f; // 1.f
+float ps_r2_shadow_lod_min = 0.02f;
 ///////lvutner
 Fvector4 ps_r2_mask_control = {.0f, .0f, .0f, .0f}; // r2-only
 Fvector ps_r2_drops_control = {.0f, 1.15f, .0f}; // r2-only
@@ -300,6 +310,8 @@ float ps_r2_tnmp_exposure = 7.0f; // r2-only
 float ps_r2_tnmp_gamma = .25f; // r2-only
 float ps_r2_tnmp_onoff = .0f; // r2-only
 
+float ps_r4_full_detail_distance_scale = 0.5f; // r4-only
+
 // HDR10 parameters
 float ps_r4_hdr10_whitepoint_nits = 400.0f; // r4-only, default = 400 nits
 float ps_r4_hdr10_ui_nits         = 400.0f; // r4-only, default = 400 nits
@@ -307,6 +319,98 @@ float ps_r4_hdr10_pda_intensity   = 1.0f;   // r4-only, default = 1.0x
 int   ps_r4_hdr10_pda             = 0;	    // r4-only (NOTE: this is a hack to not double HDR tonemap the 3D PDA)
 int   ps_r4_hdr10_on              = 0;	    // r4-only, default = off
 int   ps_r4_hdr10_colorspace      = 2;      // r4-only, default = Rec.2020
+
+// HDR output (DX12, vid_restart): the SDR frame as it is drawn shown on an HDR10 display (dx12::Device::SetHdrOutput)
+int   ps_r4_hdr_output      = 0;
+float ps_r4_hdr_paper_white = 200.f;  // nits of SDR white
+float ps_r4_hdr_peak        = 1000.f; // the display's peak nits
+float ps_r4_hdr_expand      = 0.f;    // highlights raised toward the peak, 0: the SDR image unchanged
+int   ps_r4_hdr_debug_split = 0;      // the right half against the left: 1 the raise, 2 where it applies, 3 all at the peak
+// Scene highlights (vid_restart): the scene's brightness before GAMMA's tonemap kept next to the SDR frame, Present
+// raises the scene's pixels above the knee toward the peak by it (r4_hdr_expand then unused)
+int   ps_r4_hdr_scene       = 1;
+float ps_r4_hdr_highlights  = 1.f;    // 0: the SDR image, 1: the highlights at the HDR curve
+float ps_r4_hdr_knee        = 0.2f;   // the SDR brightness (linear, 0..1) up to which the image stays as in SDR
+float ps_r4_hdr_sky         = 3.f;    // the daylight sky's brightness, times SDR white (1: as in SDR)
+
+// Temporal upscaling: DLSS / FSR / XeSS (r4-only; XeSS in the DX12 renderer)
+u32   ps_r4_upscaler              = 0;      // r4-only, applied with vid_restart
+xr_token upscaler_token[] = {
+	{ "off", 0 },
+	{ "dlss", 1 },
+	{ "fsr", 2 },
+	{ "xess", 3 }, // DX12 renderer only
+	{ 0, 0 }
+};
+u32   ps_r4_upscaler_quality      = 3;      // r4-only, applied with vid_restart
+float ps_r4_upscaler_scale        = 0.f;    // r4-only: custom render scale per axis (0 = the quality mode's), vid_restart
+xr_token upscaler_quality_token[] = {
+	{ "ultra_performance", 0 },
+	{ "performance", 1 },
+	{ "balanced", 2 },
+	{ "quality", 3 },
+	{ "native", 4 },
+	{ 0, 0 }
+};
+// r4-only, DLSS model for every quality mode (NGX render preset), applied when the feature is created (vid_restart):
+// default = NVIDIA's choice per mode (K for DLAA/quality/balanced, M performance, L ultra performance); j/k transformer
+// (K the best image, J a little less ghosting with more flicker), l/m the lighter ones for performance modes
+u32   ps_r4_dlss_preset           = 0;
+xr_token dlss_preset_token[] = {
+	{ "default", 0 },
+	{ "j", 10 },
+	{ "k", 11 },
+	{ "l", 12 },
+	{ "m", 13 },
+	{ 0, 0 }
+};
+float ps_r4_fsr_sharpness         = 0.3f;   // r4-only, FSR RCAS sharpening, 0 = off
+// r4-only, FSR 3.1 stability tuning: velocity factor, shading change scale, accumulation added per frame,
+// min disocclusion accumulation (AMD defaults 1, 1, 0.333, -0.333)
+Fvector4 ps_r4_fsr_tuning         = { 1.f, 1.f, 1.f, 1.f }; // AMD defaults 1,1,0.333,-0.333 shimmer on thin geometry (wires, fences)
+int   ps_r4_fsr_debug_view        = 0;      // r4-only, FSR's on-screen debug view of its internal buffers
+int   ps_r4_fsr_fp16              = 1;      // r4-only, FSR shaders with 16-bit math (min16float), applied on vid_restart
+Fvector4 ps_r4_upscaler_signs     = { 1, 1, 1, 1 }; // r4-only, debug: motion vector x/y and jitter x/y sign multipliers
+// r4-only: how much the upscaler trusts the current frame over its history: 3D scope lenses, foliage (wind isn't in
+// its motion vectors), first-person items. 0 = history as usual, 1 = current frame only
+// Console name r4_upscaler_reactive: r4_upscaler_mask saved (1, 0.5, 0, 0) in the user.ltx of earlier versions, which kept
+// grass and trees pixelated (most with DLSS) after the default changed; the old name is no longer read
+Fvector4 ps_r4_upscaler_mask      = { 1.f, 0.f, 0.f, 0.f }; // y (SSS-flagged foliage) 0: at 0.5 the jittered current frame made far tree edges flicker
+int   ps_r4_upscaler_pda_late = 1;        // r4-only, the PDA screen after the upscaler at output resolution (with r4_upscaler_scope_late's targets)
+int   ps_r4_upscaler_grass_jitter = 1;    // r4-only, SSS grass jittered over the whole blade while upscaling, not only at its base (vid_restart)
+int   ps_r4_upscaler_lens_patch = 1;      // r4-only, the stock 3DSS lens shaders take their screen position from nextray_lens_res when compiled (vid_restart)
+int   ps_r4_upscaler_late_overlays = 1;     // r4-only, gas mask, night/heat vision and shader scopes after the upscaler
+int   ps_r4_upscaler_vol_late = 1;       // r4-only, volumetric lights (SSFX volumetrics, Atmos sunshafts) after the upscaler
+int   ps_r4_upscaler_fx_late = 1;        // r4-only, particles and laser beams after the upscaler
+int   ps_r4_upscaler_sunshaft_smooth = 1; // r4-only, blend the screen-space sunshaft mask over frames while upscaling
+int   ps_r4_low_latency = 2; // r4-only: 0 off, 2 NVIDIA Reflex, 3 Reflex + boost (the driver paces the frame)
+
+// Performance overlay (r4-only)
+u32 ps_perf_overlay = 0; // 0 off, 1 compact, 2 compact with the frame time graph, 3 detailed (saved by name)
+xr_token perf_overlay_token[] = {
+	{ "off", 0 },
+	{ "compact", 1 },
+	{ "graph", 2 },
+	{ "detailed", 3 },
+	{ 0, 0 }
+};
+u32 ps_perf_overlay_pos = 1; // screen corner
+int ps_r4_dbg_shadow_skip = 0; // measuring only: 1 trees, 2 other static, 4 dynamic objects left out of shadow maps
+int ps_r4_dbg_main_skip = 0; // measuring only: the same for the main view
+Fvector3 ps_r4_sun_smap_scale = { 1.f, 1.f, 1.f }; // sun cascades 0, 1, 2: part of the shadow map size each renders at
+int ps_r4_constants_per_frame = 1; // constant handlers with per-frame values run once per render, not at every shader change
+int ps_r4_smap_order = 2; // shadow map draw order: 0 shaders only, 1 trees last, 2 + trees front to back, 3 + all casters (r__dsgraph_build.cpp)
+int ps_r4_sun_parallel_cull = 1; // sun cascades: static geometry of all three culled at once on worker threads
+int ps_r4_cbuffer_skip_unchanged = 1; // shader constant buffers: no upload when a draw sets the values they already hold
+xr_token perf_overlay_pos_token[] = {
+	{ "top_left", 0 },
+	{ "top_right", 1 },
+	{ "bottom_left", 2 },
+	{ "bottom_right", 3 },
+	{ 0, 0 }
+};
+int   ps_r4_dlss_log              = 0;      // r4-only, forward NGX log into the engine log, needs vid_restart
+u32   ps_r4_upscaler_available    = 0;      // r4-only, set by the renderer at startup: bit 0 DLSS, bit 1 FSR, bit 2 XeSS
 
 int   ps_r4_hdr10_tonemapper   		   = 0;    // r4-only, default = ACES (Narkowicz)
 int   ps_r4_hdr10_tonemap_mode 		   = 1;	   // r4-only, default = Color
@@ -499,6 +603,11 @@ int ps_r3_dyn_wet_surf_sm_res = 256; // 256
 Flags32 psDeviceFlags2 = { 0 };
 Flags32 ps_actor_shadow_flags = {0}; //Swartz: actor shadow
 
+int ps_r__tex_evict_enabled    = 0;
+int ps_r__tex_evict_age_frames = 1800;
+int ps_r__tex_evict_batch_size = 200;
+int ps_r__tex_evict_interval   = 600;
+
 //AVO: detail draw radius
 Flags32 ps_common_flags = {0}; // r1-only
 u32 ps_steep_parallax = 0;
@@ -532,14 +641,330 @@ float ps_r2_gloss_factor = 4.0f;
 float ps_r2_gloss_min = 0.0f;
 //- Mad Max
 
+// demonized
+BOOL occq_debug = FALSE;
+BOOL r_blood_decals_on_objects = FALSE;
+
 int opt_static = 2;
 int opt_dynamic = 2;
+
+int ps_pfx_volumetric_mode = 0;
+int ps_r__portal_traverse_stats = 0;
 int ps_r__gpu_timeline = 0;
+
+float r_rain_exp = 1.f;
+float r_rain_k = 99.0f;
 
 #ifndef _EDITOR
 #include	"../../xrEngine/xr_ioconsole.h"
 #include	"../../xrEngine/xr_ioc_cmd.h"
 #include	"../../xrEngine/shader_bus.h"
+
+// Cycles the performance overlay: off -> compact -> compact + graph -> detailed (bindable with bind_console)
+class CCC_PerfOverlayToggle : public IConsole_Command
+{
+public:
+	CCC_PerfOverlayToggle(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { ps_perf_overlay = (ps_perf_overlay + 1) % 4; }
+};
+
+// Read-only list of the upscalers this GPU supports ("dlss,fsr", "fsr" or ""), for the options menu.
+// Not saved to user.ltx; unknown to other renderers and older exes, where scripts get nil
+class CCC_UpscalerAvailable : public IConsole_Command
+{
+public:
+	CCC_UpscalerAvailable(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args)
+	{
+		TStatus s;
+		Status(s);
+		Msg("- %s: %s", cName, s[0] ? s : "none");
+	}
+	virtual void Status(TStatus& S)
+	{
+		S[0] = 0;
+		if (ps_r4_upscaler_available & 1)
+			xr_strcat(S, "dlss");
+		if (ps_r4_upscaler_available & 2)
+			xr_strcat(S, S[0] ? ",fsr" : "fsr");
+		if (ps_r4_upscaler_available & 4)
+			xr_strcat(S, S[0] ? ",xess" : "xess");
+	}
+	virtual void Info(TInfo& I) { xr_strcpy(I, "upscalers supported on this GPU (read-only)"); }
+	virtual void Save(IWriter*) {}
+};
+
+#ifdef USE_DX11
+#include "../xrRenderPC_R4/r4_gpu_memory.h"
+#include "../xrRenderPC_R4/r4_perf_overlay.h"
+#include "../../xrEngine/mod_cost.h"
+
+extern int ps_r4_shader_precompile;
+// r4_tree_instancing: the trees of the same geometry in one draw (main view and shadow maps, r__dsgraph_render.cpp).
+// Mac DX12, Cordon: 5131 draws -> 3548, the static geometry's CPU time 1.88 -> 1.82 ms, the same image; Deck (GPU-bound):
+// the same GPU time
+int ps_r4_tree_instancing = 1;
+int ps_r4_gpu_passes_split = 0; // stat_gpu_passes: static geometry and shadow maps timed per pixel shader
+// stat_shader_stalls: the main thread's time waiting for shaders since the last call (to the log)
+class CCC_ShaderStalls : public IConsole_Command
+{
+public:
+	CCC_ShaderStalls(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR) { shader_progress::stall_report(); }
+	virtual void Info(TInfo& I) { xr_strcpy(I, "shader compiles and D3D12 pipeline creations the main thread waited for, to the log"); }
+	virtual void Save(IWriter*) {}
+};
+
+namespace hiz { void start_stats(float seconds); }
+extern int ps_r4_hiz_cull;
+extern int ps_r4_cull_freeze;
+// An integer the config doesn't keep (debug modes that must not stay on)
+class CCC_IntegerNotSaved : public CCC_Integer
+{
+public:
+	CCC_IntegerNotSaved(LPCSTR N, int* V, int _min, int _max) : CCC_Integer(N, V, _min, _max) {}
+	virtual void Save(IWriter*) {}
+};
+namespace tex_stream { void start_stats(float seconds); }
+extern int ps_r4_sky_on_demand;
+extern int ps_r4_tex_stream;
+extern int ps_r4_tex_stream_keep;
+extern int ps_r4_lights_parallel_query;
+extern int ps_r4_main_parallel_cull;
+#ifdef USE_DX12
+// r__dx12_dump_rt [all | names]: render targets at the end of the next frame to PNGs in the screenshots folder, their
+// channel ranges in the log
+void dx12_request_rt_dump(LPCSTR args);
+class CCC_Dx12DumpRT : public IConsole_Command
+{
+public:
+	CCC_Dx12DumpRT(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args) { dx12_request_rt_dump(args); }
+};
+// r__dx12_trace [frames]: every draw, dispatch, clear and copy of the next frame(s) in the log, with shaders, targets
+// and the resources each stage reads (DROPPED: read while written by the same draw, bound as null)
+class CCC_Dx12Trace : public IConsole_Command
+{
+public:
+	CCC_Dx12Trace(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args)
+	{
+		const int frames = args && args[0] ? atoi(args) : 1;
+		HW.pContext->TraceFrames(UINT(clampr(frames, 1, 4)));
+	}
+};
+extern u32 ps_r4_framegen; // r4_framegen.cpp
+extern int ps_r4_framegen_async; // r4_framegen.cpp
+extern int ps_r4_xefg_ui; // r4_xefg.cpp
+// 0 and 1 as written by builds where it was a switch (FSR's)
+xr_token framegen_token[] = { { "off", 0 }, { "fsr", 1 }, { "xess", 2 }, { "0", 0 }, { "1", 1 }, { 0, 0 } };
+// r__dx12_threaded 0/1: D3D12 commands recorded on a worker thread (1), as DXVK records on its own thread, or on the
+// render thread at each call (0); switches at once
+int ps_r__dx12_threaded = 1;
+int ps_r__dx12_gpu_pacing = 0; // frame starts paced by the GPU's progress, not the swap chain's waitable object
+                                // (even frame starts, but ~8 ms more input latency on the Deck)
+class CCC_Dx12Threaded : public CCC_Integer
+{
+public:
+	CCC_Dx12Threaded(LPCSTR N, int* V) : CCC_Integer(N, V, 0, 1) {}
+	virtual void Execute(LPCSTR args)
+	{
+		CCC_Integer::Execute(args);
+		if (HW.pContext)
+			HW.pContext->SetThreaded(*value != 0);
+	}
+};
+// stat_dx12 [seconds]: D3D12 commands per frame (draws, barriers, pipeline and table sets, submissions) and the
+// barriers by pass, averaged over the time, in the log
+class CCC_Dx12Stats : public IConsole_Command
+{
+public:
+	CCC_Dx12Stats(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args)
+	{
+		const float seconds = args && args[0] ? float(atof(args)) : 10.f;
+		HW.pContext->StartStats(clampr(seconds, 1.f, 120.f));
+	}
+};
+#endif
+
+class CCC_TexStreamStats : public IConsole_Command
+{
+public:
+	CCC_TexStreamStats(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args)
+	{
+		const float seconds = float(atof(args));
+		tex_stream::start_stats(seconds > 0.f ? _min(seconds, 120.f) : 10.f);
+	}
+};
+namespace sun_receivers { void start_stats(float seconds); }
+extern int ps_r4_sun_caster_cull;
+namespace sun_cache { void start_stats(float seconds); }
+extern int ps_r4_sun_cascade_cache;
+extern int ps_r4_sun_cascade_cache_trees; // r4_sun_cache.cpp
+extern float ps_r4_sun_cascade_cache_drift;
+class CCC_SunCacheStats : public IConsole_Command
+{
+public:
+	CCC_SunCacheStats(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args)
+	{
+		const float seconds = float(atof(args));
+		sun_cache::start_stats(seconds > 0.f ? _min(seconds, 60.f) : 5.f);
+	}
+};
+
+#include "../xrRenderPC_R4/r4_frame_pacing.h"
+#include "../xrRenderPC_R4/r4_vrs.h"
+extern int ps_r4_swap_wait;
+extern int ps_r4_frame_latency;
+extern int ps_r4_frame_jit;
+extern int ps_r4_post_pingpong;
+extern int ps_r4_upscaler_nvg_blur;
+extern int ps_r4_upscaler_nvg_res;
+extern int ps_r4_tree_bender_cull;
+extern int ps_r4_shader_warmup;
+extern int ps_r4_shader_progress;
+extern int ps_r4_shader_patches;
+extern int ps_r4_upscaler_jitter;
+extern int ps_r4_upscaler_scope_late;
+extern int g_upscale_frames_log;
+class CCC_UpscaleFrames : public IConsole_Command
+{
+public:
+	CCC_UpscaleFrames(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args)
+	{
+		const int n = atoi(args);
+		g_upscale_frames_log = n > 0 ? _min(n, 120) : 12;
+	}
+};
+extern float ps_r4_frame_jit_margin;
+class CCC_FramePacingStats : public IConsole_Command
+{
+public:
+	CCC_FramePacingStats(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args)
+	{
+		// stat_frame_pacing [seconds] | mark <name> | stop | result <name> | note <text>
+		auto arg = [&](LPCSTR word) -> LPCSTR
+		{
+			const size_t len = xr_strlen(word);
+			if (strncmp(args, word, len) || (args[len] && args[len] != ' '))
+				return nullptr;
+			return args[len] ? args + len + 1 : args + len;
+		};
+		if (LPCSTR name = arg("mark"))
+			frame_pacing::mark(name);
+		else if (arg("stop"))
+			frame_pacing::stop();
+		else if (LPCSTR name = arg("result"))
+			frame_pacing::result(name);
+		else if (LPCSTR text = arg("note"))
+			frame_pacing::note(text);
+		else
+		{
+			// Up to an hour (benchmarks end it with stop)
+			const float seconds = float(atof(args));
+			frame_pacing::start(seconds > 0.f ? _min(seconds, 3600.f) : 10.f);
+		}
+	}
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "each frame's interval, waits, CPU, Present, GPU, GPU idle, queue and latency to logs/frame_pacing_<time>.csv, a summary to the log [seconds, default 10]");
+	}
+};
+
+class CCC_SunCasterStats : public IConsole_Command
+{
+public:
+	CCC_SunCasterStats(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args)
+	{
+		const float seconds = float(atof(args));
+		sun_receivers::start_stats(seconds > 0.f ? _min(seconds, 60.f) : 5.f);
+	}
+};
+#ifdef USE_DX11
+#include "light_smap_keep.h"
+class CCC_LightKeepStats : public IConsole_Command
+{
+public:
+	CCC_LightKeepStats(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args)
+	{
+		const float seconds = float(atof(args));
+		light_smap_keep::start_stats(seconds > 0.f ? _min(seconds, 60.f) : 5.f);
+	}
+};
+#endif
+class CCC_HizStats : public IConsole_Command
+{
+public:
+	CCC_HizStats(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args)
+	{
+		const float seconds = float(atof(args));
+		hiz::start_stats(seconds > 0.f ? _min(seconds, 60.f) : 5.f);
+	}
+};
+
+namespace tree_batch_stats { void start(float seconds); }
+class CCC_TreeBatchStats : public IConsole_Command
+{
+public:
+	CCC_TreeBatchStats(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args)
+	{
+		const float seconds = float(atof(args));
+		tree_batch_stats::start(seconds > 0.f ? _min(seconds, 60.f) : 5.f);
+	}
+};
+
+// Measuring aid, never saved to user.ltx so it can't stay on by accident
+class CCC_DbgShadowSkip : public CCC_Integer
+{
+public:
+	CCC_DbgShadowSkip(LPCSTR N, int* V, int _min, int _max) : CCC_Integer(N, V, _min, _max) {}
+	virtual void Save(IWriter*) {}
+};
+
+// GPU time per render pass, as measured for the detailed performance overlay
+class CCC_GpuPassStats : public IConsole_Command
+{
+public:
+	CCC_GpuPassStats(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args)
+	{
+		const float seconds = (args && args[0]) ? float(atof(args)) : 0.f;
+		if (seconds > 0.f)
+			gpu_profiler::start_capture(_min(seconds, 60.f));
+		else
+			g_PerfOverlay.DumpPasses();
+	}
+	virtual void Info(TInfo& I)
+	{
+		xr_strcpy(I, "GPU time per render pass to the log: the last 250 ms (needs perf_overlay detailed), or averaged over [seconds]");
+	}
+};
+
+// GPU memory by kind of resource, then the largest textures, models and render targets (stat_gpu_memory [count]).
+// stat_memory runs it with 0 for the summary only
+class CCC_GpuMemoryStats : public IConsole_Command
+{
+public:
+	CCC_GpuMemoryStats(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+	virtual void Execute(LPCSTR args)
+	{
+		int top_n = 30;
+		if (args && args[0])
+			top_n = atoi(args);
+		gpu_memory::dump(u32(_max(top_n, 0)));
+	}
+	virtual void Info(TInfo& I) { xr_strcpy(I, "GPU memory by kind, then the largest resources [count, default 30]"); }
+};
+#endif
 
 #if defined(USE_DX10) || defined(USE_DX11)
 #include "../xrRenderDX10/StateManager/dx10SamplerStateCache.h"
@@ -710,6 +1135,7 @@ class CCC_Screenshot : public IConsole_Command
 public:
 	CCC_Screenshot(LPCSTR N) : IConsole_Command(N)
 	{
+		bEmptyArgsHandled = TRUE; // "screenshot" alone printed the command's status and took none
 	};
 
 	virtual void Execute(LPCSTR args)
@@ -1075,7 +1501,7 @@ class CCC_Fog_Reload : public IConsole_Command
 {
 public:
 	CCC_Fog_Reload(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; };
-	virtual void Execute(LPCSTR args) 
+	virtual void Execute(LPCSTR args)
 	{
 		FluidManager.UpdateProfiles();
 	}
@@ -1335,14 +1761,25 @@ void xrRender_initconsole()
 	CMD3(CCC_Preset, "_preset", &ps_Preset, qpreset_token);
 
 	CMD4(CCC_Integer, "rs_skeleton_update", &psSkeletonUpdate, 2, 128);
-#ifdef	DEBUG
 	CMD1(CCC_DumpResources,		"dump_resources");
-#endif	//	 DEBUG
 
 	CMD4(CCC_Float, "r__dtex_range", &r__dtex_range, 5, 175);
 
 	// Common
 	CMD1(CCC_Screenshot, "screenshot");
+#ifdef USE_DX12
+	CMD1(CCC_Dx12DumpRT, "r__dx12_dump_rt");
+	CMD1(CCC_Dx12Trace, "r__dx12_trace");
+	CMD1(CCC_Dx12Stats, "stat_dx12");
+	CMD2(CCC_Dx12Threaded, "r__dx12_threaded", &ps_r__dx12_threaded);
+	CMD4(CCC_Integer, "r__dx12_gpu_pacing", &ps_r__dx12_gpu_pacing, 0, 1);
+	CMD3(CCC_Token, "r4_framegen", &ps_r4_framegen, framegen_token); // off, AMD FSR or Intel XeSS, vid_restart; needs an upscaler on
+	CMD4(CCC_Integer, "r4_framegen_async", &ps_r4_framegen_async, 0, 1); // FSR's interpolation on the swap chain's compute queue
+	CMD4(CCC_Integer, "r4_vrs", &ps_r4_vrs, 0, 1); // variable rate shading (r4_vrs.h)
+	CMD4(CCC_Float, "r4_vrs_threshold", &ps_r4_vrs_threshold, 0.f, 0.5f);
+	CMD4(CCC_IntegerNotSaved, "r4_vrs_debug", &ps_r4_vrs_debug, 0, 1);
+	CMD4(CCC_Integer, "r4_xefg_ui", &ps_r4_xefg_ui, 0, 1); // XeSS frame generation: UI composited (1) or interpolated, vid_restart
+#endif
 
 	//	Igor: just to test bug with rain/particles corruption
 	CMD1(CCC_RestoreQuadIBData, "r_restore_quad_ib_data");
@@ -1355,8 +1792,8 @@ void xrRender_initconsole()
 	CMD4(CCC_Float,		"r__ssa_glod_end",		&ps_r__GLOD_ssa_end,		16,		96		);
 	CMD4(CCC_Float,		"r__wallmark_shift_pp",	&ps_r__WallmarkSHIFT,		0.0f,	1.f		);
 	CMD4(CCC_Float,		"r__wallmark_shift_v",	&ps_r__WallmarkSHIFT_V,		0.0f,	1.f		);
-	CMD1(CCC_ModelPoolStat,"stat_models"		);
 #endif // DEBUG
+	CMD1(CCC_ModelPoolStat,"stat_models"		);
 #ifdef USE_DX11
 	CMD2(CCC_GpuTimelineRecord, "r__gpu_timeline", &ps_r__gpu_timeline);
 	CMD1(CCC_GpuTimeline, "gpu_timeline");
@@ -1391,9 +1828,14 @@ void xrRender_initconsole()
 	//no ram textures should be enabled by default on r3/r4
 	if (RENDER == R_R3 || RENDER == R_R4) ps_r__common_flags.set(RFLAG_NO_RAM_TEXTURES, TRUE);
 
+	CMD4(CCC_Integer, "r__occq_debug", &occq_debug, 0, 1);
+
 	CMD3(CCC_Mask, "r__no_ram_textures", &ps_r__common_flags, RFLAG_NO_RAM_TEXTURES);
+	CMD3(CCC_Mask, "r__hom_dynamic", &ps_r__common_flags, RFLAG_HOM_DYNAMIC);
 	CMD2(CCC_tf_Aniso, "r__tf_aniso", &ps_r__tf_Anisotropic); //	{1..16}
 	CMD2(CCC_tf_MipBias, "r__tf_mipbias", &ps_r__tf_Mipbias); // {-3 +3}
+
+	CMD4(CCC_Integer, "r__blood_decals_on_objects", &r_blood_decals_on_objects, 0, 1);
 
 	// R1
 	CMD4(CCC_Float, "r1_ssa_lod_a", &ps_r1_ssaLOD_A, 16, 96);
@@ -1452,13 +1894,15 @@ void xrRender_initconsole()
 
 	CMD3(CCC_Token, "r_screenshot_mode", &ps_r_screenshot_token, screenshot_mode_token);
 
+	CMD3(CCC_Mask, "r2_mt", &ps_r2_ls_flags, R2FLAG_EXP_MT_CALC);
+
 #ifdef DEBUG
 	CMD3(CCC_Mask,		"r2_use_nvdbt",			&ps_r2_ls_flags,			R2FLAG_USE_NVDBT);
-	CMD3(CCC_Mask,		"r2_mt",				&ps_r2_ls_flags,			R2FLAG_EXP_MT_CALC);
 #endif // DEBUG
 
 	CMD3(CCC_Mask, "r2_sun", &ps_r2_ls_flags, R2FLAG_SUN);
 	CMD3(CCC_Mask, "r2_sun_details", &ps_r2_ls_flags, R2FLAG_SUN_DETAILS);
+	CMD3(CCC_Mask, "r2_lights_details", &ps_r2_ls_flags, R2FLAG_LIGHTS_DETAILS);
 	CMD3(CCC_Mask, "r2_sun_focus", &ps_r2_ls_flags, R2FLAG_SUN_FOCUS);
 	//	CMD3(CCC_Mask,		"r2_sun_static",		&ps_r2_ls_flags,			R2FLAG_SUN_STATIC);
 	//	CMD3(CCC_Mask,		"r2_exp_splitscene",	&ps_r2_ls_flags,			R2FLAG_EXP_SPLIT_SCENE);
@@ -1509,10 +1953,98 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "r2_tnmp_gamma", &ps_r2_tnmp_gamma, 0.0f, 20.0f);
 	CMD4(CCC_Float, "r2_tnmp_onoff", &ps_r2_tnmp_onoff, 0.0f, 1.0f);
 
+	CMD4(CCC_Float, "r4_full_detail_distance_scale", &ps_r4_full_detail_distance_scale, 0.1f, 1.0f);
+
     CMD4(CCC_Float,   "r4_hdr10_whitepoint_nits", &ps_r4_hdr10_whitepoint_nits,  10.0f, 10000.0f);
     CMD4(CCC_Float,   "r4_hdr10_ui_nits", 		  &ps_r4_hdr10_ui_nits, 	     10.0f, 10000.0f);
     CMD4(CCC_Float,   "r4_hdr10_pda_intensity",   &ps_r4_hdr10_pda_intensity,      0.1, 2);
 	CMD4(CCC_Integer, "r4_hdr10_on", 			  &ps_r4_hdr10_on, 				     0, 1);
+	CMD4(CCC_Integer, "r4_hdr_output", &ps_r4_hdr_output, 0, 1);
+	CMD4(CCC_Float, "r4_hdr_paper_white", &ps_r4_hdr_paper_white, 80.f, 500.f);
+	CMD4(CCC_Float, "r4_hdr_peak", &ps_r4_hdr_peak, 200.f, 4000.f);
+	CMD4(CCC_Float, "r4_hdr_expand", &ps_r4_hdr_expand, 0.f, 1.f);
+	CMD4(CCC_Integer, "r4_hdr_debug_split", &ps_r4_hdr_debug_split, 0, 3);
+	CMD4(CCC_Integer, "r4_hdr_scene", &ps_r4_hdr_scene, 0, 1);
+	CMD4(CCC_Float, "r4_hdr_highlights", &ps_r4_hdr_highlights, 0.f, 1.f);
+	CMD4(CCC_Float, "r4_hdr_knee", &ps_r4_hdr_knee, 0.2f, 0.9f);
+	CMD4(CCC_Float, "r4_hdr_sky", &ps_r4_hdr_sky, 1.f, 4.f);
+
+	CMD3(CCC_Token,   "r4_upscaler",              &ps_r4_upscaler,                   upscaler_token);
+	CMD3(CCC_Token,   "r4_upscaler_quality",      &ps_r4_upscaler_quality,           upscaler_quality_token);
+	CMD4(CCC_Float,   "r4_upscaler_scale",        &ps_r4_upscaler_scale,             0.f, 0.95f); // 0 = the quality mode's; vid_restart
+	CMD3(CCC_Token,   "r4_dlss_preset",           &ps_r4_dlss_preset,                dlss_preset_token); // vid_restart
+	CMD4(CCC_Float,   "r4_fsr_sharpness",         &ps_r4_fsr_sharpness,              0.f, 1.f);
+	CMD4(CCC_Vector4, "r4_fsr_tuning",            &ps_r4_fsr_tuning, Fvector4().set(0, 0, 0, -1), Fvector4().set(1, 8, 1, 1));
+	CMD4(CCC_Integer, "r4_fsr_debug_view",        &ps_r4_fsr_debug_view,             0, 1);
+	CMD4(CCC_Integer, "r4_fsr_fp16",              &ps_r4_fsr_fp16,                   0, 1);
+	CMD4(CCC_Vector4, "r4_upscaler_signs",        &ps_r4_upscaler_signs, Fvector4().set(-1, -1, -1, -1), Fvector4().set(1, 1, 1, 1));
+	CMD4(CCC_Vector4, "r4_upscaler_reactive",     &ps_r4_upscaler_mask, Fvector4().set(0, 0, 0, 0), Fvector4().set(1, 1, 1, 1));
+	CMD4(CCC_Integer, "r4_upscaler_late_overlays", &ps_r4_upscaler_late_overlays,     0, 1);
+	CMD4(CCC_Integer, "r4_upscaler_vol_late",        &ps_r4_upscaler_vol_late,        0, 1);
+	CMD4(CCC_Integer, "r4_upscaler_fx_late",         &ps_r4_upscaler_fx_late,         0, 1);
+	CMD4(CCC_Integer, "r4_upscaler_sunshaft_smooth", &ps_r4_upscaler_sunshaft_smooth, 0, 1);
+	CMD4(CCC_Integer, "r4_low_latency", &ps_r4_low_latency, 0, 3);
+	CMD4(CCC_Integer, "r4_upscaler_lens_patch",   &ps_r4_upscaler_lens_patch,        0, 1);
+	CMD4(CCC_Integer, "r4_upscaler_grass_jitter", &ps_r4_upscaler_grass_jitter,      0, 1);
+	CMD4(CCC_Integer, "r4_upscaler_pda_late",     &ps_r4_upscaler_pda_late,          0, 1);
+	CMD4(CCC_Integer, "r4_dlss_log",              &ps_r4_dlss_log,                   0, 2);
+#if defined(USE_DX11)
+	CMD3(CCC_Token,   "perf_overlay",             &ps_perf_overlay,                  perf_overlay_token);
+	CMD3(CCC_Token,   "perf_overlay_pos",         &ps_perf_overlay_pos,              perf_overlay_pos_token);
+	CMD1(CCC_PerfOverlayToggle, "perf_overlay_toggle");
+	CMD4(CCC_Integer, "perf_overlay_mods", &mod_cost::enabled, 0, 1);
+	CMD4(CCC_Integer, "r4_shader_precompile", &ps_r4_shader_precompile, 0, 1);
+	CMD4(CCC_Integer, "r4_tree_instancing", &ps_r4_tree_instancing, 0, 1);
+	CMD4(CCC_Integer, "r4_gpu_passes_split", &ps_r4_gpu_passes_split, 0, 1);
+	CMD1(CCC_ShaderStalls, "stat_shader_stalls");
+	CMD1(CCC_UpscalerAvailable, "r4_upscaler_available");
+	CMD1(CCC_GpuMemoryStats,    "stat_gpu_memory");
+	CMD1(CCC_GpuPassStats,      "stat_gpu_passes");
+	CMD4(CCC_DbgShadowSkip, "r4_dbg_shadow_skip", &ps_r4_dbg_shadow_skip, 0, 7);
+	CMD4(CCC_DbgShadowSkip, "r4_dbg_main_skip", &ps_r4_dbg_main_skip, 0, 7);
+	CMD1(CCC_TreeBatchStats, "stat_tree_batches");
+	CMD1(CCC_HizStats, "stat_hiz");
+	CMD4(CCC_Integer, "r4_hiz_cull", &ps_r4_hiz_cull, 0, 1);
+	// The main view culled from where the camera was when turned on, drawn from where it is (showing culling)
+	CMD4(CCC_IntegerNotSaved, "r4_cull_freeze", &ps_r4_cull_freeze, 0, 1);
+	CMD1(CCC_SunCasterStats, "stat_sun_casters");
+	CMD4(CCC_Integer, "r4_sun_cascade_cache", &ps_r4_sun_cascade_cache, 0, 2);
+	CMD4(CCC_Integer, "r4_sun_cascade_cache_trees", &ps_r4_sun_cascade_cache_trees, 0, 2);
+	CMD4(CCC_Float, "r4_sun_cascade_cache_drift", &ps_r4_sun_cascade_cache_drift, 0.1f, 4.f);
+	CMD1(CCC_SunCacheStats, "stat_sun_cache");
+	CMD4(CCC_Integer, "r4_swap_wait", &ps_r4_swap_wait, 0, 1);         // vid_restart
+	CMD4(CCC_Integer, "r4_frame_latency", &ps_r4_frame_latency, 1, 3); // vid_restart
+	CMD4(CCC_Integer, "r4_frame_jit", &ps_r4_frame_jit, 0, 1);
+	CMD4(CCC_Float, "r4_frame_jit_margin", &ps_r4_frame_jit_margin, 0.f, 10.f);
+	CMD4(CCC_Integer, "r4_post_pingpong", &ps_r4_post_pingpong, 0, 1); // post passes exchange targets instead of copying
+	CMD4(CCC_Integer, "r4_upscaler_nvg_blur", &ps_r4_upscaler_nvg_blur, 0, 1); // night vision blur at output resolution
+	CMD4(CCC_Integer, "r4_upscaler_nvg_res", &ps_r4_upscaler_nvg_res, 0, 1); // night vision's grain and blur sized by the output resolution
+	CMD4(CCC_Integer, "r4_tree_bender_cull", &ps_r4_tree_bender_cull, 0, 1); // benders out of a tree's reach go last
+	CMD4(CCC_Integer, "r4_shader_warmup", &ps_r4_shader_warmup, 0, 1); // cached shaders created at the game start
+	CMD4(CCC_Integer, "r4_shader_progress", &ps_r4_shader_progress, 0, 1); // shader compilation progress window at the game start
+	CMD4(CCC_Integer, "r4_shader_patches", &ps_r4_shader_patches, 0, 0xFFF); // patch mod shader changes in use (bits), vid_restart
+	CMD4(CCC_Integer, "r4_upscaler_jitter", &ps_r4_upscaler_jitter, 0, 2); // 1 on, 0 off, 2 off while aiming through 3DSS lenses drawn before the upscaler
+	CMD4(CCC_Integer, "r4_upscaler_scope_late", &ps_r4_upscaler_scope_late, 0, 1); // 3DSS lenses after the upscaler, vid_restart
+	CMD1(CCC_UpscaleFrames, "stat_upscale_frames"); // the next n frames' scope view and upscaler state to the log
+	CMD1(CCC_FramePacingStats, "stat_frame_pacing");
+	CMD1(CCC_TexStreamStats, "stat_tex_stream");
+	CMD4(CCC_Integer, "r4_sky_on_demand", &ps_r4_sky_on_demand, 0, 1); // read when the weathers are created
+	CMD4(CCC_Integer, "r4_tex_stream", &ps_r4_tex_stream, 0, 1); // read when textures load (next level load)
+	CMD4(CCC_Integer, "r4_tex_stream_keep", &ps_r4_tex_stream_keep, 5, 600); // seconds a streamed texture stays whole unused
+	CMD4(CCC_Integer, "r4_lights_parallel_query", &ps_r4_lights_parallel_query, 0, 1);
+	CMD4(CCC_Integer, "r4_light_smap_keep", &light_smap_keep::ps_keep, 0, 1);
+	CMD4(CCC_Integer, "r4_light_smap_keep_trees", &light_smap_keep::ps_keep_trees, 0, 500);
+	CMD4(CCC_Integer, "r4_light_smap_keep_dynamic", &light_smap_keep::ps_keep_dynamic, 0, 1);
+	CMD4(CCC_Float, "r4_light_smap_keep_trees_refresh", &light_smap_keep::ps_keep_trees_refresh, 0.f, 30.f);
+	CMD1(CCC_LightKeepStats, "stat_light_keep");
+	CMD4(CCC_Integer, "r4_main_parallel_cull", &ps_r4_main_parallel_cull, 0, 1);
+	CMD4(CCC_Integer, "r4_sun_caster_cull", &ps_r4_sun_caster_cull, 0, 1);
+	CMD4(CCC_Integer, "r4_sun_parallel_cull", &ps_r4_sun_parallel_cull, 0, 1);
+	CMD4(CCC_Integer, "r4_cbuffer_skip_unchanged", &ps_r4_cbuffer_skip_unchanged, 0, 1);
+	CMD4(CCC_Vector3, "r4_sun_smap_scale", &ps_r4_sun_smap_scale, Fvector3().set(0.25f, 0.25f, 0.25f), Fvector3().set(1.f, 1.f, 1.f));
+	CMD4(CCC_Integer, "r4_smap_order", &ps_r4_smap_order, 0, 3);
+	CMD4(CCC_Integer, "r4_constants_per_frame", &ps_r4_constants_per_frame, 0, 1);
+#endif
     CMD4(CCC_Integer, "r4_hdr10_colorspace",	  &ps_r4_hdr10_colorspace, 		     0, 2);
 
     CMD4(CCC_Integer, "r4_hdr10_tonemapper", 	  		&ps_r4_hdr10_tonemapper,      	      0, 8);
@@ -1574,7 +2106,7 @@ void xrRender_initconsole()
 
 	CMD4(CCC_Integer, "r__heatvision", &ps_r2_heatvision, 0, 1); //--DSR-- HeatVision
 	CMD3(CCC_Mask, "r2_terrain_z_prepass", &ps_r2_ls_flags, R2FLAG_TERRAIN_PREPASS); //Terrain Z Prepass @Zagolski
-	
+
 	//////////other
 	CMD3(CCC_Mask, "r2_water_reflections", &ps_r2_anomaly_flags, R2_AN_FLAG_WATER_REFLECTIONS);
 	CMD3(CCC_Mask, "r2_mblur_enabled", &ps_r2_anomaly_flags, R2_AN_FLAG_MBLUR);
@@ -1585,7 +2117,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer,	"r2_gi_depth",			&ps_r2_GI_depth,			1,		5		);
 	CMD4(CCC_Integer,	"r2_gi_photons",		&ps_r2_GI_photons,			8,		256		);
 	CMD4(CCC_Float,		"r2_gi_refl",			&ps_r2_GI_refl,				EPS_L,	0.99f	);
-	
+
 	CMD4(CCC_Integer, "r4_atlas", &ps_r4_atlas, 0, 1);
 	CMD4(CCC_Float, "r4_atlas_resolution", &ps_r4_atlas_resolution, 0.1f, 1.0f);
 	CMD4(CCC_Integer, "r4_atlas_width", &ps_r4_atlas_width, 256, 8192);
@@ -1614,7 +2146,7 @@ void xrRender_initconsole()
     CMD4(CCC_Vector4, "s3ds_param_2", &ps_s3ds_param_2, tw2_min, tw2_max);
     CMD4(CCC_Vector4, "s3ds_param_3", &ps_s3ds_param_3, tw2_min, tw2_max);
     CMD4(CCC_Vector4, "s3ds_param_4", &ps_s3ds_param_4, tw2_min, tw2_max);
-	
+
 	CMD1(CCC_BusList, "bus_list");
 	CMD1(CCC_BusGet, "bus_get");
 	CMD1(CCC_BusForce, "bus_force");
@@ -1626,7 +2158,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Float, "hud_fov_aim_factor", &hud_fov_aim_factor, 0.0f, 1.0f);
 
 	CMD4(CCC_Integer, "interpolation_based_scope_zoom", &interpolation_based_scope_zoom, 0, 1);
-	
+
 	// Screen Space Shaders
 	CMD4(CCC_Vector4, "ssfx_floravariation", &ps_ssfx_floravariation, Fvector4().set(0, 0, 0, 0), Fvector4().set(10, 1, 10, 1));
 	CMD4(CCC_Vector4, "ssfx_taa", &ps_ssfx_taa, Fvector4().set(0, 0, 0, 0), Fvector4().set(1, 1, 2, 1));
@@ -1666,7 +2198,7 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "ssfx_ssr_quality", &ps_ssfx_ssr_quality, 0, 5);
 	CMD4(CCC_Vector4, "ssfx_ssr", &ps_ssfx_ssr, Fvector4().set(1, 0, 0, 0), Fvector4().set(2, 1, 1, 1));
 	CMD4(CCC_Vector4, "ssfx_ssr_2", &ps_ssfx_ssr_2, Fvector4().set(0, 0, 0, 0), Fvector4().set(2, 2, 2, 2));
-	
+
 	CMD4(CCC_Vector4, "ssfx_terrain_quality", &ps_ssfx_terrain_quality, Fvector4().set(0, 0, 0, 0), Fvector4().set(40, 0, 0, 0));
 	CMD4(CCC_Vector4, "ssfx_terrain_offset", &ps_ssfx_terrain_offset, Fvector4().set(-1, -1, -1, -1), Fvector4().set(1, 1, 1, 1));
 
@@ -1705,11 +2237,11 @@ void xrRender_initconsole()
 
 	CMD4(CCC_Vector4, "ssfx_grass_shadows", &ps_ssfx_grass_shadows, Fvector4().set(0, 0, 0, 0), Fvector4().set(3, 1, 100, 100));
 	CMD4(CCC_ssfx_cascades, "ssfx_shadow_cascades", &ps_ssfx_shadow_cascades, Fvector3().set(1.0f, 1.0f, 1.0f), Fvector3().set(300, 300, 300));
-	
+
 	CMD4(CCC_Vector4, "ssfx_grass_interactive", &ps_ssfx_grass_interactive, Fvector4().set(0, 0, 0, 0), Fvector4().set(1, 15, 5000, 1));
 	CMD4(CCC_Vector4, "ssfx_int_grass_params_1", &ps_ssfx_int_grass_params_1, Fvector4().set(0, 0, 0, 0), Fvector4().set(5, 5, 5, 60));
 	CMD4(CCC_Vector4, "ssfx_int_grass_params_2", &ps_ssfx_int_grass_params_2, Fvector4().set(0, 0, 0, 0), Fvector4().set(5, 20, 1, 5));
-	
+
 	CMD4(CCC_Vector4, "ssfx_wpn_dof_1", &ps_ssfx_wpn_dof_1, tw2_min, tw2_max);
 	CMD4(CCC_Float, "ssfx_wpn_dof_2", &ps_ssfx_wpn_dof_2, 0, 1);
 
@@ -1737,12 +2269,17 @@ void xrRender_initconsole()
 
 	CMD4(CCC_Float, "particle_update_mod", &ps_particle_update_coeff, 0.04f, 10.f);
 
+    CMD4(CCC_Float, "r__rain_exp", &r_rain_exp, 0.1f, 5.f);
+    CMD4(CCC_Float, "r__rain_k", &r_rain_k, 10.f, 300.f);
+
 	// Geometry optimization
 	CMD4(CCC_Integer, "r__optimize_static_geom", &opt_static, 0, 4);
 	CMD4(CCC_Integer, "r__optimize_dynamic_geom", &opt_dynamic, 0, 4);
+	CMD4(CCC_Integer, "r__portal_traverse_stats", &ps_r__portal_traverse_stats, 0, 1);
 	psDeviceFlags2.set(rsOptShadowGeom, TRUE);
 	CMD3(CCC_Mask, "r__optimize_shadow_geom", &psDeviceFlags2, rsOptShadowGeom);
 
+	CMD4(CCC_Integer, "r2_shadow_omnipart_vischeck", &ps_r2_shadow_omnipart_vischeck, 0, 1);
 	CMD4(CCC_Integer, "r2_wait_sleep", &ps_r2_wait_sleep, 0, 1);
 	CMD4(CCC_Integer, "r2_qsync", &ps_r2_qsync, 0, 1);
 
@@ -1758,7 +2295,7 @@ void xrRender_initconsole()
 #endif // DEBUG
 
 	CMD3(CCC_Mask,		"r2_shadow_cascede_old", &ps_r2_ls_flags_ext,		R2FLAGEXT_SUN_OLD);
-	
+
 	CMD4(CCC_Float, "r2_ls_depth_scale", &ps_r2_ls_depth_scale, 0.5, 1.5);
 	CMD4(CCC_Float, "r2_ls_depth_bias", &ps_r2_ls_depth_bias, -0.5, +0.5);
 
@@ -1766,6 +2303,7 @@ void xrRender_initconsole()
 	//	CMD4(CCC_Float,		"r2_parallax_range",	&ps_r2_df_parallax_range,	5.0f,	175.0f	);
 
 	CMD4(CCC_Float, "r2_slight_fade", &ps_r2_slight_fade, .2f, 1.f);
+    CMD4(CCC_Float, "r2_shadow_lod_min", &ps_r2_shadow_lod_min, 0.f, 1.f);
 
 	tw_min.set(0, 0, 0);
 	tw_max.set(1, 1, 1);
@@ -1823,9 +2361,16 @@ void xrRender_initconsole()
 	CMD3(CCC_Token, "r3_msaa_alphatest", &ps_r3_msaa_atest, qmsaa__atest_token);
 	CMD3(CCC_Token, "r3_minmax_sm", &ps_r3_minmax_sm, qminmax_sm_token);
 
+	CMD3(CCC_Mask, "r__fast_details_update" ,&ps_r2_ls_flags, R2FLAG_FAST_DETAILS_UPDATE);
+
 #ifdef DETAIL_RADIUS
 	CMD4(CCC_detail_radius, "r__detail_radius", &ps_r__detail_radius, 0, 250);
 	CMD3(CCC_Mask, "r__clear_models_on_unload", &psDeviceFlags2, rsClearModels); //Alundaio
+	CMD3(CCC_Mask, "r__clear_resources_on_unload", &psDeviceFlags2, rsClearAllResources);
+	CMD4(CCC_Integer, "r__tex_evict_enabled",    &ps_r__tex_evict_enabled,    0,   1    );
+	CMD4(CCC_Integer, "r__tex_evict_age_frames", &ps_r__tex_evict_age_frames, 300, 36000);
+	CMD4(CCC_Integer, "r__tex_evict_batch_size", &ps_r__tex_evict_batch_size, 10,  1000 );
+	CMD4(CCC_Integer, "r__tex_evict_interval",   &ps_r__tex_evict_interval,   60,  3600 );
 	CMD3(CCC_Mask, "r__use_precompiled_shaders", &psDeviceFlags2, rsPrecompiledShaders); //Alundaio
 	CMD3(CCC_Mask, "r__enable_grass_shadow", &psDeviceFlags2, rsGrassShadow); //Alundaio
 	CMD3(CCC_Mask, "r__no_scale_on_fade", &psDeviceFlags2, rsNoScale); //Alundaio
@@ -1848,6 +2393,13 @@ void xrRender_initconsole()
 
 	CMD4(CCC_Vector4, "vignette_control", &ps_vignette_control, Fvector4().set(0.0f, 0.0f, 0.0f, 0.0f), Fvector4().set(1.0f, 1.0f, 1.0f, 1.0f));
 
+	CMD4(CCC_Integer, "pfx_volumetric_mode", &ps_pfx_volumetric_mode, 0, 1);
+
+    CMD4(CCC_Float, "r__ssa_discard", &ps_r__ssaDISCARD, 0.f, 50.0f);
+    CMD4(CCC_Float, "r__ssa_discard_exp", &ps_r__ssaDISCARD_exp, 0.1f, 3.0f);
+    CMD4(CCC_Float, "r__ssa_discard_fade_k", &ps_r__ssaDISCARD_fade_k, 1.f, 4.0f);
+
 	//	CMD3(CCC_Mask,		"r2_sun_ignore_portals",		&ps_r2_ls_flags,			R2FLAG_SUN_IGNORE_PORTALS);
+    CMD4(CCC_Integer, "r_particles_real_dt", &ps_r2_particle_dt, 0, 1);
 }
 #endif

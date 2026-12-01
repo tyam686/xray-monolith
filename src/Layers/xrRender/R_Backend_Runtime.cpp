@@ -39,6 +39,7 @@ void CBackend::OnFrameEnd()
 
 void CBackend::OnFrameBegin()
 {
+	constants_epoch++; // per-frame constant handlers run once per frame (and once per scene render, CRender::Render)
 	//#ifndef DEDICATED_SERVER
 #ifndef _EDITOR
 	if (!g_dedicated_server)
@@ -126,6 +127,7 @@ void CBackend::Invalidate()
 		m_aComputeConstants[i] = 0;
 #endif
 	}
+	m_bound_cbuffers_count = 0;
 	StateManager.Reset();
 	//	Redundant call. Just no note that we need to unmap const
 	//	if we create dedicated class.

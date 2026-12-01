@@ -41,6 +41,10 @@ public:
 	virtual void Enable(bool status);
 
 	void SetPasswordMode(bool mode = true);
+	bool InputFocus() const { return m_bInputFocus; } // taking typed text (the gamepad's on-screen keyboard shows)
+
+	virtual CUIWindow* ui_cast_window() { return this; }
+	virtual CUIStatic* ui_cast_static() { return this; }
 
 protected:
 	void Register_callbacks();
@@ -51,7 +55,7 @@ protected:
 	void xr_stdcall press_tab();
 
 protected:
-	typedef fastdelegate::FastDelegate0<void> Callback;
+	typedef xr_delegate<void()> Callback;
 
 	enum { EDIT_BUF_SIZE = 256 };
 

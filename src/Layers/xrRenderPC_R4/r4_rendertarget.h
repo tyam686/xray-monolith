@@ -17,6 +17,47 @@ private:
 	u32 dwWidth;
 	u32 dwHeight;
 	u32 dwAccumulatorClearMark;
+
+	// Upscaler (DLSS / FSR) state
+	IBlender* b_postprocess_upscaled;
+	class CUpscaler* m_upscaler;
+	bool m_upscale_enabled;
+	bool m_upscale_in_scene;
+	bool m_upscale_done; // phase_pp reads rt_upscale_output this frame
+	bool m_upscale_hud_depth; // HW.pBaseZB still needs the scene's depth for the HUD UI (upscale_hud_ui_depth)
+	bool m_upscale_reset;
+	u32 m_upscale_render_w, m_upscale_render_h;
+	u32 m_upscale_output_w, m_upscale_output_h;
+	u32 m_upscale_jitter_phases;
+	u32 m_upscale_jitter_index;
+	Fvector2 m_upscale_jitter; // render pixels
+	u32 m_upscale_last_frame;
+	Fvector m_upscale_last_cam;
+	ID3DDepthStencilView* m_upscale_saved_zb;
+	bool m_overlays_after_upscale; // this frame the screen overlays run after the upscaler, at output resolution
+	bool m_volumetric_after_upscale; // this frame the volumetric lights run after the upscaler (r4_upscaler_vol_late)
+	bool m_fx_after_upscale; // this frame particles and laser beams draw after the upscaler (r4_upscaler_fx_late)
+	ref_rt rt_upscaler_sunshaft_history[2];
+	ref_shader s_upscaler_sunshaft_mask;
+	u32 m_sunshaft_history = 0; // the target holding the latest mask
+	u32 m_sunshaft_frame = 0;
+	bool m_lens_after_upscale; // this frame the 3DSS lenses draw after the upscaler, at output resolution (r4_upscaler_scope_late)
+	bool m_lens_before_upscale; // the frame before drew 3DSS lenses before the upscaler (r4_upscaler_jitter 2 then turns it off)
+	ref_rt* m_overlay_target;      // set while they do
+	// Post-process ping-pong (r4_post_pingpong): passes that draw the scene image into rt_Color and copied it back into
+	// rt_Generic_0 exchange the two targets' resources instead; post_chain_end copies once so both hold the result
+	bool m_post_chain = false;
+	u32 m_post_swaps = 0;
+	// Night vision after an upscaler (r4_upscaler_nvg_blur): its blur buffers built again from the upscaled image at
+	// output resolution, in these targets exchanged with rt_blur_h_2..rt_blur_8 for the overlay passes
+	ref_rt m_blur_out[6];
+	u32 m_blur_out_w = 0, m_blur_out_h = 0;
+	// The position buffer stretched to the output's size (phase_screen_overlays_upscaled, r4_upscaler_nvg_res)
+	ref_rt m_position_out;
+	bool upscale_position_target();
+	void swap_position_target();
+	bool upscale_blur_targets();
+	void swap_blur_targets();
 public:
 	enum eStencilOptimizeMode
 	{
@@ -120,6 +161,7 @@ public:
 	ref_rt rt_sunshafts_0; // ss0
 	ref_rt rt_sunshafts_1; // ss1
 	ref_rt rt_Generic_0; // 32bit		(r,g,b,a)				// post-process, intermidiate results, etc.
+	ref_rt rt_nextray_hdr_scene; // R16G16F: the scene's brightness and sky from combine_2, HDR output's scene highlights
 	ref_rt rt_Generic_1; // 32bit		(r,g,b,a)				// post-process, intermidiate results, etc.
 
 	resptr_core<CRT, resptrcode_crt> rt_Generic_temp;
@@ -135,6 +177,13 @@ public:
 	ref_rt rt_ui_3d_icons_raw;
 	ref_rt rt_ui_3d_icons_raw_msaa;
 	ref_rt rt_ui_3d_icons_depth;
+
+	// Upscaler (DLSS / FSR)
+	ref_rt rt_upscale_depth;  // scene depth/stencil at render resolution, readable by the upscaler
+	ref_rt rt_upscale_output; // upscaled scene color at output resolution
+	ref_rt rt_upscale_overlay; // output resolution, the screen overlays draw here and are copied to rt_upscale_output
+	ref_rt rt_upscale_lens_src;   // output resolution: the upscaled image the 3DSS lenses magnify (r4_upscaler_scope_late)
+	ref_rt rt_upscale_lens_depth; // output resolution: scene depth for the lenses, from rt_upscale_depth
 
 	ref_rt rt_blur_h_2;
 	ref_rt rt_blur_2;
@@ -157,7 +206,7 @@ public:
 	ref_rt rt_LUM_64; // 64bit, 64x64,	log-average in all components
 	ref_rt rt_LUM_8; // 64bit, 8x8,		log-average in all components
 
-	ref_rt rt_LUM_pool[CHWCaps::MAX_GPUS * 2]; // 1xfp32,1x1,		exp-result -> scaler
+	ref_rt rt_LUM_pool[2]; // 1xfp32,1x1,		exp-result -> scaler
 	ref_texture t_LUM_src; // source
 	ref_texture t_LUM_dest; // destination & usage for current frame
 
@@ -367,6 +416,7 @@ private:
 public:
 	ref_shader s_postprocess;
 	ref_shader s_postprocess_msaa;
+	ref_shader s_postprocess_upscaled;
 	ref_geom g_postprocess;
 	ref_shader s_menu;
 	ref_geom g_menu;
@@ -430,9 +480,22 @@ public:
 	void phase_gasmask_drops();
 	void phase_gasmask_dudv();
 	void phase_nightvision();
+	// Screen overlays (gas mask, night vision, shader scopes): their target, and the passes before or after an upscaler
+	ref_rt& overlay_target();
+	// A pass drew the next scene image into dest: rt_Generic_0 takes it (exchanged with rt_Color in the post chain,
+	// copied otherwise)
+	void post_result(ref_rt& dest);
+	void post_chain_begin();
+	void post_chain_end();
+	void phase_screen_overlays();
+	void phase_screen_overlays_upscaled();
+	void phase_combine_volumetric_upscaled();
+	void phase_fx_upscaled();
+	void upscaler_sunshaft_mask(u32 Offset);
 	void phase_fakescope(); //crookr
 	void phase_heatvision(); //--DSR-- HeatVision
 	void phase_3DSSReticle(); // Redotix99: for 3D Shader Based Scopes
+	void phase_3DSSReticle_upscaled(); // the same over the upscaled image (r4_upscaler_scope_late)
 	void phase_lut();
 	void phase_smaa();
 	void phase_scene_prepare();
@@ -443,11 +506,16 @@ public:
 	void phase_hdao();
 	void phase_downsamp();
 	void phase_wallmarks();
-	void phase_smap_direct(light* L, u32 sub_phase);
+	void phase_smap_direct(light* L, u32 sub_phase, bool clear = true); // clear: false keeps a kept cascade's window (r4_sun_cache.h)
 	void phase_smap_direct_tsh(light* L, u32 sub_phase);
 	void phase_smap_spot_clear();
 	void phase_smap_spot(light* L);
 	void phase_smap_spot_tsh(light* L);
+	// Lamp shadow maps kept between frames (light_smap_keep): draw into the lamp's own depth texture
+	void phase_smap_keep(ID3DDepthStencilView* zb, u32 size);
+	// ... and sample it in place of the atlas while the lamp is accumulated (bind before, unbind after)
+	void smap_keep_bind(light* L);
+	void smap_keep_unbind(light* L);
 	void phase_accumulator();
 	void phase_vol_accumulator();
 	void shadow_direct(light* L, u32 dls_phase);
@@ -484,6 +552,9 @@ public:
 	bool need_to_render_sunshafts();
 	bool use_minmax_sm_this_frame();
 
+	// Part of the shadow map (width and height) the current sun cascade uses, r4_sun_smap_scale; the shadow lookup is scaled to it
+	float m_sun_smap_scale = 1.f;
+
 	BOOL enable_scissor(light* L); // true if intersects near plane
 	void enable_dbt_bounds(light* L);
 
@@ -501,12 +572,34 @@ public:
 	void accum_reflected(light* L);
 	//	Igor: for volumetric lights
 	void accum_volumetric(light* L);
+	void accum_volumetric_lv(light* L);
 	void phase_bloom();
 	void phase_luminance();
 	void phase_combine();
 	void phase_combine_volumetric();
 	void phase_ui_3d_icons_postprocess();
 	void phase_pp();
+
+	// Upscaler: the 3D scene renders at upscale_render_width() x upscale_render_height() and is upscaled before phase_pp.
+	// Between upscale_begin_scene() and upscale_end_scene() Device.dwRenderWidth/dwHeight and HW.pBaseZB
+	// describe the render resolution, so the existing passes need no changes.
+	bool upscale_enabled() const { return m_upscale_enabled; }
+	bool upscale_in_scene() const { return m_upscale_in_scene; }
+	// Particles and laser beams held for after the upscaler this frame (r4_upscaler_fx_late): asked while the
+	// scene renders, so it does not depend on phase_combine's flags
+	bool fx_after_upscale() const;
+	// Screen-space sunshaft mask over time (r4_upscaler_sunshaft_smooth), while the upscaler runs: the mask comes
+	// from jittered, render-sized depth and the radial blur spreads each change along a whole shaft
+	bool upscaler_sunshaft_smooth() const;
+	// SSS 24's constant (brodrigz): 0 none, 1 FSR, 2 DLSS, 3 XeSS, for shaders (Atmospherics RC8.1+ temporal dither)
+	int upscaler_kind() const;
+	u32 upscale_render_width() const { return m_upscale_render_w; }
+	u32 upscale_render_height() const { return m_upscale_render_h; }
+	void upscale_begin_scene();
+	void upscale_end_scene();
+	void phase_upscale();
+	void upscale_hud_ui_depth();
+	void phase_pda_upscaled();
 
 	virtual void set_blur(float f) { param_blur = f; }
 	virtual void set_gray(float f) { param_gray = f; }

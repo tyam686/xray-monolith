@@ -100,7 +100,16 @@ void dxEnvDescriptorRender::Copy(IEnvDescriptorRender& _in)
 
 void dxEnvDescriptorMixerRender::Copy(IEnvDescriptorMixerRender& _in)
 {
-	*this = *(dxEnvDescriptorMixerRender*)&_in;
+	dxEnvDescriptorMixerRender* other = (dxEnvDescriptorMixerRender*)&_in;
+
+	clouds_r_textures.assign(other->clouds_r_textures.begin(), other->clouds_r_textures.end());
+	clouds_r_textures.dwReference++;
+
+	sky_r_textures.assign(other->sky_r_textures.begin(), other->sky_r_textures.end());
+	sky_r_textures.dwReference++;
+
+	sky_r_textures_env.assign(other->sky_r_textures_env.begin(), other->sky_r_textures_env.end());
+	sky_r_textures_env.dwReference++;
 }
 
 void dxEnvironmentRender::Copy(IEnvironmentRender& _in)
@@ -158,8 +167,111 @@ void dxEnvDescriptorMixerRender::lerp(IEnvDescriptorRender* inA, IEnvDescriptorR
 	clouds_r_textures.push_back(mk_pair(1, pB->clouds_texture));
 }
 
+#ifdef USE_DX11
+// Weather sky textures on demand (r4_sky_on_demand): GAMMA's weathers have ~1.2 GB of uncompressed sky textures for
+// every weather and hour, and two keyframes are drawn at a time. They are created unloaded and load in the background:
+// the next keyframe's ahead of time; a keyframe's that isn't loaded when it is drawn (a forced weather change) is
+// drawn with the textures shown before until it is, so nothing waits. Ones not used for a while are unloaded.
+int ps_r4_sky_on_demand = 1;
+extern thread_local bool g_texture_create_on_demand;
+extern xr_task_group textures_load_tasks;
+
+namespace sky_on_demand
+{
+	static xr_vector<ref_texture> s_textures; // every weather texture, kept alive while the device is
+	static xr_vector<CTexture*> s_loading; // background loads asked for and not finished
+	static ref_texture s_shown[3][2]; // per list (sky, sky env, clouds) and keyframe: the last loaded texture drawn
+	static u32 s_next_sweep = 0;
+	const u32 kUnusedMs = 10000;
+
+	static void add(ref_texture& T)
+	{
+		if (!T)
+			return;
+		for (ref_texture& t : s_textures)
+		{
+			if (&*t == &*T)
+				return;
+		}
+		s_textures.push_back(T);
+	}
+
+	static void prefetch(ref_texture& T, u32 now)
+	{
+		if (!T)
+			return;
+		T->m_last_used = now;
+		CTexture* raw = &*T;
+		if (T->flags.bLoaded || T->flags.bLoading || std::find(s_loading.begin(), s_loading.end(), raw) != s_loading.end())
+			return;
+		s_loading.push_back(raw);
+		textures_load_tasks.run([raw]() { raw->Load(); });
+	}
+
+	// The mixer's list for this frame: textures still loading are replaced by the ones drawn before
+	template <typename List>
+	static void resolve(List& list, int kind, u32 now)
+	{
+		for (size_t i = 0; i < list.size(); i++)
+		{
+			ref_texture& T = list[i].second;
+			if (!T)
+				continue;
+			const int slot = i ? 1 : 0;
+			T->m_last_used = now;
+			if (T->flags.bLoaded && !T->flags.bLoading)
+			{
+				s_shown[kind][slot] = T;
+				continue;
+			}
+			prefetch(T, now);
+			ref_texture& shown = s_shown[kind][slot];
+			if (shown && shown->flags.bLoaded && !shown->flags.bLoading)
+			{
+				shown->m_last_used = now;
+				T = shown;
+			}
+			else
+				T->Load(); // nothing drawn before (the level's first frame): load it now, waits for a background load
+		}
+	}
+
+	static void sweep(u32 now)
+	{
+		s_loading.erase(std::remove_if(s_loading.begin(), s_loading.end(), [](CTexture* T) { return T->flags.bLoaded && !T->flags.bLoading; }), s_loading.end());
+		if (now < s_next_sweep)
+			return;
+		s_next_sweep = now + 1000;
+		for (ref_texture& T : s_textures)
+		{
+			if (T->m_on_demand && T->flags.bLoaded && !T->flags.bLoading && now - T->m_last_used > kUnusedMs &&
+				std::find(s_loading.begin(), s_loading.end(), &*T) == s_loading.end())
+				T->Unload();
+		}
+	}
+
+	static void clear()
+	{
+		textures_load_tasks.wait();
+		s_loading.clear();
+		for (auto& kind : s_shown)
+			for (ref_texture& T : kind)
+				T = nullptr;
+		s_textures.clear();
+	}
+}
+#endif
+
 void dxEnvDescriptorRender::OnDeviceCreate(CEnvDescriptor& owner)
 {
+#ifdef USE_DX11
+	struct on_demand_scope
+	{
+		bool prev;
+		on_demand_scope() : prev(g_texture_create_on_demand) { g_texture_create_on_demand = ps_r4_sky_on_demand != 0; }
+		~on_demand_scope() { g_texture_create_on_demand = prev; }
+	} on_demand;
+#endif
 	dxEnvDescriptorMixerRender& mixRen = *(dxEnvDescriptorMixerRender*)&*g_pGamePersistent
 	                                                                     ->Environment().CurrentEnv->m_pDescriptorMixer;
 
@@ -177,6 +289,8 @@ void dxEnvDescriptorRender::OnDeviceCreate(CEnvDescriptor& owner)
 	if (owner.sky_texture_env_name.size())
 	{
 		sky_texture_env.create(owner.sky_texture_env_name.c_str());
+		// The combine pass copies this cube with surface_get and never applies it
+		sky_texture_env->bNoEvict = true;
 		if (g_pGamePersistent->Environment().m_paused)
 		{
 			mixRen.sky_r_textures_env.clear();
@@ -195,7 +309,22 @@ void dxEnvDescriptorRender::OnDeviceCreate(CEnvDescriptor& owner)
 			mixRen.clouds_r_textures.push_back(mk_pair(1, clouds_texture));
 		}
 	}
+
+#ifdef USE_DX11
+	sky_on_demand::add(sky_texture);
+	sky_on_demand::add(sky_texture_env);
+	sky_on_demand::add(clouds_texture);
+#endif
 }
+
+#ifdef USE_DX11
+void dxEnvDescriptorRender::residency(u32 now)
+{
+	sky_on_demand::prefetch(sky_texture, now);
+	sky_on_demand::prefetch(sky_texture_env, now);
+	sky_on_demand::prefetch(clouds_texture, now);
+}
+#endif
 
 void dxEnvDescriptorRender::OnDeviceDestroy()
 {
@@ -212,6 +341,7 @@ dxEnvironmentRender::dxEnvironmentRender()
 
 void dxEnvironmentRender::OnFrame(CEnvironment& env)
 {
+	PROF_EVENT("EnvironmentRender::OnFrame", PROF_CAT(Rendering));
 	dxEnvDescriptorMixerRender& mixRen = *(dxEnvDescriptorMixerRender*)&*env.CurrentEnv->m_pDescriptorMixer;
 
 	if (::Render->get_generation() == IRender_interface::GENERATION_R2)
@@ -232,6 +362,36 @@ void dxEnvironmentRender::OnFrame(CEnvironment& env)
 			mixRen.clouds_r_textures.push_back(mk_pair(2, tonemap)); //. hack
 		}
 	}
+
+#ifdef USE_DX11
+	// Weather textures on demand: the two keyframes drawn now and the next one loading in the background, the
+	// mixer drawing what is loaded, unused ones unloaded
+	{
+		const u32 now = Device.dwTimeContinual;
+		for (int i = 0; i < 2; i++)
+		{
+			if (env.Current[i])
+				((dxEnvDescriptorRender*)&*env.Current[i]->m_pDescriptor)->residency(now);
+		}
+		if (env.CurrentWeather && env.Current[1] && !env.CurrentWeather->empty())
+		{
+			auto& list = *env.CurrentWeather;
+			for (size_t i = 0; i < list.size(); i++)
+			{
+				if (list[i] == env.Current[1])
+				{
+					CEnvDescriptor* next = list[(i + 1) % list.size()];
+					((dxEnvDescriptorRender*)&*next->m_pDescriptor)->residency(now);
+					break;
+				}
+			}
+		}
+		sky_on_demand::resolve(mixRen.sky_r_textures, 0, now);
+		sky_on_demand::resolve(mixRen.sky_r_textures_env, 1, now);
+		sky_on_demand::resolve(mixRen.clouds_r_textures, 2, now);
+		sky_on_demand::sweep(now);
+	}
+#endif
 
 	//. Setup skybox textures, somewhat ugly
 	ID3DBaseTexture* e0 = mixRen.sky_r_textures[0].second->surface_get();
@@ -272,6 +432,7 @@ void dxEnvironmentRender::OnUnload()
 
 void dxEnvironmentRender::RenderSky(CEnvironment& env, bool OnlyMV)
 {
+	PROF_EVENT("EnvironmentRender::RenderSky", PROF_CAT(Rendering));
 	// clouds_sh.create		("clouds","null");
 	//. this is the bug-fix for the case when the sky is broken
 	//. for some unknown reason the geoms happen to be invalid sometimes
@@ -357,6 +518,7 @@ void dxEnvironmentRender::RenderSky(CEnvironment& env, bool OnlyMV)
 
 void dxEnvironmentRender::RenderClouds(CEnvironment& env)
 {
+	PROF_EVENT("EnvironmentRender::RenderClouds", PROF_CAT(Rendering));
 	::Render->rmFar();
 
 	Fmatrix mXFORM, mScale;
@@ -407,6 +569,9 @@ void dxEnvironmentRender::OnDeviceCreate()
 
 void dxEnvironmentRender::OnDeviceDestroy()
 {
+#ifdef USE_DX11
+	sky_on_demand::clear();
+#endif
 	tsky0->surface_set(NULL);
 	tsky1->surface_set(NULL);
 

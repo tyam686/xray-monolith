@@ -15,6 +15,7 @@
 #include "script_storage.h"
 #include <unordered_map>
 #include <set>
+#include <luabind/class_info.hpp>
 
 #ifdef USE_DEBUGGER
 #	ifndef USE_LUA_STUDIO
@@ -138,8 +139,11 @@ CScriptEngine::CScriptEngine()
 {
 	m_stack_level = 0;
 	m_reload_modules = false;
-	m_last_no_file_length = 0;
-	*m_last_no_file = 0;
+	m_no_files_fs_added = 0;
+
+#ifdef USE_LUA_FUNCTOR_CACHE
+	m_cache_valid = true;
+#endif
 
 #ifdef USE_DEBUGGER
 #	ifndef USE_LUA_STUDIO
@@ -153,6 +157,11 @@ CScriptEngine::CScriptEngine()
 
 CScriptEngine::~CScriptEngine()
 {
+
+#ifdef USE_LUA_FUNCTOR_CACHE
+	m_cache_valid = false;
+#endif
+
 	while (!m_script_processes.empty())
 		remove_script_process(m_script_processes.begin()->first);
 
@@ -172,8 +181,7 @@ CScriptEngine::~CScriptEngine()
 void CScriptEngine::unload()
 {
 	lua_settop(lua(), m_stack_level);
-	m_last_no_file_length = 0;
-	*m_last_no_file = 0;
+	clear_no_files();
 }
 
 int CScriptEngine::lua_panic(lua_State* L)
@@ -260,6 +268,9 @@ void CScriptEngine::lua_error_not_crash(lua_State* L)
 
 void printLuaStack()
 {
+	// Not before the scripts exist: ai() would make them (an error at the engine's start)
+	if (!g_ai_space)
+		return;
 	ai().script_engine().print_stack();
 }
 
@@ -365,7 +376,7 @@ void CScriptEngine::setup_auto_load()
 }
 
 extern void export_classes(lua_State* L);
-extern xr_unordered_map<std::string, std::set<std::string>> unlocalizers;
+extern xr_unordered_map<xr_string, xr_set<xr_string>> unlocalizers;
 extern bool unlocalizerPassed;
 
 void CScriptEngine::init()
@@ -376,10 +387,18 @@ void CScriptEngine::init()
         m_lua_studio_world->remove		(lua());
 #endif // #ifdef USE_LUA_STUDIO
 
-	CScriptStorage::reinit();
+	// Invalidate functor cache as the Lua state is being recreated
+#ifdef USE_LUA_FUNCTOR_CACHE
+	invalidate_functor_cache();
+#endif
+
+	{
+		PROF_EVENT("script init: new Lua state");
+		CScriptStorage::reinit();
+	}
 
 #ifdef USE_LUA_STUDIO
-    if (m_lua_studio_world || strstr(Core.Params, "-lua_studio")) {
+    if (m_lua_studio_world || Core.ParamsData.test(ECoreParams::lua_studio) {
         if (!lua_studio_connected)
             try_connect_to_debugger		();
         else {
@@ -394,10 +413,14 @@ void CScriptEngine::init()
     }
 #endif // #ifdef USE_LUA_STUDIO
 
-	::luabind::open(lua());
-	setup_callbacks();
-	export_classes(lua());
-	setup_auto_load();
+	{
+		PROF_EVENT("script init: engine classes for Lua");
+		::luabind::open(lua());
+		::luabind::bind_class_info(lua());
+		setup_callbacks();
+		export_classes(lua());
+		setup_auto_load();
+	}
 
 #ifdef DEBUG
     m_stack_is_ready					= true;
@@ -417,18 +440,31 @@ void CScriptEngine::init()
 	unlocalizerPassed = false;
 	bool save = m_reload_modules;
 	m_reload_modules = true;
-	process_file_if_exists("_G", false);
+	{
+		PROF_EVENT("script init: _G");
+		process_file_if_exists("_G", false);
+	}
 	m_reload_modules = save;
 
-	register_script_classes();
-	object_factory().register_script();
+	{
+		PROF_EVENT("script init: script classes");
+		register_script_classes();
+		object_factory().register_script();
+	}
 
 #ifdef XRGAME_EXPORTS
-	load_common_scripts();
+	{
+		PROF_EVENT("script init: common scripts");
+		load_common_scripts();
+	}
 #endif
 	m_stack_level = lua_gettop(lua());
+	
+#ifdef USE_LUA_FUNCTOR_CACHE
+	m_cache_valid = true;
+#endif
 
-    if (strstr(Core.Params, "-ldbg")) {
+	if (strstr(Core.Params, "-ldbg")) {
         CScriptStorage::DebuggerAttach();
     }
 }
@@ -506,7 +542,7 @@ void CScriptEngine::process_file_if_exists(LPCSTR file_name, bool warn_if_not_ex
 			return;
 		}
 		//#ifndef MASTER_GOLD
-		if (strstr(Core.Params, "-dbg"))
+		if (Core.isDebug())
 			Msg("* loading script %s", S1);
 		//#endif // MASTER_GOLD
 		m_reload_modules = false;
@@ -614,16 +650,28 @@ void CScriptEngine::restartDebugger				()
 
 bool CScriptEngine::no_file_exists(LPCSTR file_name, u32 string_length)
 {
-	if (m_last_no_file_length != string_length)
-		return (false);
-
-	return (!memcmp(m_last_no_file, file_name, string_length * sizeof(char)));
+	// A file added to the index since may be one of them
+	if (m_no_files_fs_added != FS.files_added())
+		clear_no_files();
+	return m_no_files.find(std::string_view(file_name, string_length)) != m_no_files.end();
 }
 
 void CScriptEngine::add_no_file(LPCSTR file_name, u32 string_length)
 {
-	m_last_no_file_length = string_length;
-	CopyMemory(m_last_no_file, file_name, (string_length + 1)*sizeof(char));
+	if (m_no_files_fs_added != FS.files_added())
+		clear_no_files();
+	const std::string_view name(file_name, string_length);
+	if (m_no_files.find(name) != m_no_files.end())
+		return;
+	const xr_string& kept = m_no_file_storage.emplace_back(file_name, string_length);
+	m_no_files.insert(std::string_view(kept.data(), kept.size()));
+}
+
+void CScriptEngine::clear_no_files()
+{
+	m_no_files.clear();
+	m_no_file_storage.clear();
+	m_no_files_fs_added = FS.files_added();
 }
 
 void CScriptEngine::collect_all_garbage()

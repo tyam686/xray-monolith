@@ -318,6 +318,12 @@ struct attachable_hud_item
 
 	player_hud_motion_container* m_hand_motions;
 
+	// A walk or run cycle playing (anm_idle_moving...): the hands' and the item's motions and their speed, set to the
+	// pace of the gamepad stick's speed each frame (0 none)
+	MotionID m_moving_mid, m_moving_mid2;
+	float m_moving_speed = 0.f;
+	void update_moving_speed(float rate);
+
 	attachable_hud_item(player_hud* pparent) : m_parent(pparent), m_upd_firedeps_frame(u32(-1)), m_parent_hud_item(nullptr),
 		m_model(nullptr), m_attach_place_idx(0), m_attach_offset(Fidentity), m_item_transform(Fidentity), m_item_transform_prev(Fidentity), m_measures(), m_hand_motions(nullptr) {
 	}
@@ -326,7 +332,7 @@ struct attachable_hud_item
 	void update(bool bForce);
 	void update_attachments_xform();
 	void setup_firedeps(firedeps& fd);
-	void render();
+	void render(IDSGraphManager* DM);
 	void render_item_ui();
 	bool render_item_ui_query();
 	bool need_renderable();
@@ -380,7 +386,7 @@ public:
 	void set_current_blend_falloff(u8 part, float falloff);
 	void set_hand_pose(u8 hand, LPCSTR sect, LPCSTR anm, float accrue = 0.f, float falloff = 0.f, bool mixin = true);
 	void clear_hand_pose(u8 hand, float accrue = 0.f, float falloff = 0.f);
-	void render_hud();
+	void render_hud(IDSGraphManager* DM);
 	void render_item_ui();
 	bool render_item_ui_query();
 	u32 anim_play(u16 part, const MotionID& M, BOOL bMixIn, const CMotionDef*& md, float speed, u16 override_part = u16(-1));

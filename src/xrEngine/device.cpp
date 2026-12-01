@@ -3,6 +3,7 @@
 #include "xr_ioconsole.h"
 #include "xr_input.h"
 #include "../xrCore/profiler.h"
+#include "../xrCore/crash_report.h"
 
 #pragma warning(disable:4995)
 // mmsystem.h
@@ -19,6 +20,7 @@
 #include "x_ray.h"
 #include "discord\discord.h"
 #include "render.h"
+#include "renderdoc_integration.h"
 #include <chrono>
 
 // must be defined before include of FS_impl.h
@@ -34,24 +36,95 @@
 #include "igame_persistent.h"
 #include "shader_bus.h"
 
+#include "CustomHUD.h"
+#include "EngineThreading.h"
+#include "IGame_Level.h"
+
+#include "Rain.h"
+#include "remote_console.h"
+
 #pragma comment( lib, "d3dx9.lib" )
 
 ENGINE_API CRenderDevice Device;
+ENGINE_API bool g_svp_keep_main_prev = false;
+ENGINE_API bool g_stats_gather_timers = false;
+// stat_frame_pacing: window messages handled since the last frame and the time in the message loop (PeekMessage included:
+// Wine runs the low-level mouse hook that feeds DirectInput inside it), and the mouse events DirectInput gave the frame
+ENGINE_API float g_msg_loop_ms = 0.f;
+ENGINE_API u32 g_msg_loop_count = 0;
+ENGINE_API u32 g_mouse_events = 0;
+// stat_frame_pacing: the frame's input step: keyboard read, mouse update (read and the game's handling), DirectInput mouse read
+ENGINE_API float g_input_kb_ms = 0.f;
+ENGINE_API float g_input_mouse_ms = 0.f;
+ENGINE_API float g_input_mouse_read_ms = 0.f;
+ENGINE_API float g_mt_ms[mt_t_count] = {};
 ENGINE_API CLoadScreenRenderer load_screen_renderer;
+ENGINE_API CRenderDevice* DevicePtr = nullptr;
 
-
-ENGINE_API BOOL g_bRendering = FALSE;
+ENGINE_API xr_atomic_bool g_bRendering = false;
 #if XRCORE_PROFILER == PROFILER_OPTICK
 // Frames left in a profiler capture started by prof_capture
 ENGINE_API int g_prof_capture_frames = 0;
 #endif
+extern ENGINE_API float psHUD_FOV;
+extern float psCAM_ATTACHED_FOV;
+extern ENGINE_API float psCamAttachedFOV;
 
 BOOL g_bLoaded = FALSE;
 ref_light precache_light = 0;
 
+BOOL mt_calc_bones = TRUE;
+ENGINE_API int g_dbg_freeze = 0; // dbg_freeze (FrameMove)
+// dbg_freeze over a device reset (vid_restart): its precache frames turn the camera around, and with no time passing
+// no object updates to set it back (only the sky drew). The camera is kept at the reset and put back after them
+namespace
+{
+	struct FrozenCamera
+	{
+		bool valid = false;
+		Fvector position, direction, top, right;
+		Fmatrix view, view_hud, view_cam, project, project_hud, project_cam;
+		Fmatrix view_prev, view_hud_prev, view_cam_prev, project_prev, project_hud_prev, project_cam_prev;
+		float fov, aspect;
+	} s_frozen_camera;
+}
+
+void dbg_freeze_camera_keep()
+{
+	FrozenCamera& c = s_frozen_camera;
+	c.valid = g_dbg_freeze != 0;
+	if (!c.valid)
+		return;
+	c.position = Device.vCameraPosition; c.direction = Device.vCameraDirection;
+	c.top = Device.vCameraTop; c.right = Device.vCameraRight;
+	c.view = Device.mView; c.view_hud = Device.mViewHud; c.view_cam = Device.mViewCam;
+	c.project = Device.mProject; c.project_hud = Device.mProjectHud; c.project_cam = Device.mProjectCam;
+	c.view_prev = Device.mView_prev; c.view_hud_prev = Device.mViewHud_prev; c.view_cam_prev = Device.mViewCam_prev;
+	c.project_prev = Device.mProject_prev; c.project_hud_prev = Device.mProjectHud_prev;
+	c.project_cam_prev = Device.mProjectCam_prev;
+	c.fov = Device.fFOV; c.aspect = Device.fASPECT;
+}
+
+static void dbg_freeze_camera_restore()
+{
+	FrozenCamera& c = s_frozen_camera;
+	if (!c.valid)
+		return;
+	c.valid = false;
+	if (!g_dbg_freeze)
+		return;
+	Device.vCameraPosition = c.position; Device.vCameraDirection = c.direction;
+	Device.vCameraTop = c.top; Device.vCameraRight = c.right;
+	Device.mView = c.view; Device.mViewHud = c.view_hud; Device.mViewCam = c.view_cam;
+	Device.mProject = c.project; Device.mProjectHud = c.project_hud; Device.mProjectCam = c.project_cam;
+	Device.mView_prev = c.view_prev; Device.mViewHud_prev = c.view_hud_prev; Device.mViewCam_prev = c.view_cam_prev;
+	Device.mProject_prev = c.project_prev; Device.mProjectHud_prev = c.project_hud_prev;
+	Device.mProjectCam_prev = c.project_cam_prev;
+	Device.fFOV = c.fov; Device.fASPECT = c.aspect;
+}
+BOOL mt_calc_bones_parallel = TRUE; // the bones of the models in view on all cores (EngineThreading.cpp)
 BOOL psLua_ParallelGC = TRUE;
 BOOL psLua_ParallelGC_debug = FALSE;
-int psLua_ParallelGC_CallAmount = 25;
 
 extern discord::Core* discord_core;
 extern bool use_discord;
@@ -65,9 +138,10 @@ std::chrono::duration<float> time_span;
 ENGINE_API float refresh_rate = 0;
 #endif // ECO_RENDER
 
+
 BOOL CRenderDevice::Begin()
 {
-	PROF_EVENT(PROF_CAT(Rendering));
+	PROF_EVENT("Render: Begin", PROF_CAT(Rendering));
 
 #ifndef DEDICATED_SERVER
 	switch (m_pRender->GetDeviceState())
@@ -93,7 +167,7 @@ BOOL CRenderDevice::Begin()
 	m_pRender->Begin();
 
 	FPU::m24r();
-	g_bRendering = TRUE;
+	g_bRendering = true;
 #endif
 	return TRUE;
 }
@@ -106,7 +180,7 @@ void CRenderDevice::Clear()
 
 void CRenderDevice::End(void)
 {
-	PROF_EVENT(PROF_CAT(Rendering));
+	PROF_EVENT("Render: End", PROF_CAT(Rendering));
 
 #ifndef DEDICATED_SERVER
 
@@ -126,6 +200,7 @@ void CRenderDevice::End(void)
 #endif // #ifdef INGAME_EDITOR
 
 			m_pRender->updateGamma();
+			dbg_freeze_camera_restore();
 
 			if (precache_light)
 			{
@@ -138,8 +213,12 @@ void CRenderDevice::End(void)
 
 			Msg("* [x-ray]: Handled Necessary Textures Destruction");
 			Memory.mem_compact();
-			Msg("* MEMORY USAGE: %lld K", Memory.mem_usage() / 1024);
-			Msg("* End of synchronization A[%d] R[%d]", b_is_Active, b_is_Ready);
+#if XRCORE_PROFILER == PROFILER_NONE
+			if (xr_prof::total_capture_active()) // stat_next_load
+				xr_prof::stop_capture();
+#endif
+			//Msg("* MEMORY USAGE: %lld K", Memory.mem_usage() / 1024);
+			//Msg("* End of synchronization A[%d] R[%d]", b_is_Active, b_is_Ready);
 
 #ifdef FIND_CHUNK_BENCHMARK_ENABLE
             g_find_chunk_counter.flush();
@@ -147,7 +226,7 @@ void CRenderDevice::End(void)
 		}
 	}
 
-	g_bRendering = FALSE;
+	g_bRendering = false;
 	// end scene
 	// Present goes here, so call OA Frame end.
 	if (g_SASH.IsBenchmarkRunning())
@@ -160,76 +239,6 @@ void CRenderDevice::End(void)
 # endif // #ifdef INGAME_EDITOR
 #endif
 }
-
-
-volatile u32 mt_Thread_marker = 0x12345678;
-
-void mt_Thread(void* ptr)
-{
-	auto& device = *static_cast<CRenderDevice*>(ptr);
-	while (true)
-	{
-		PROF_EVENT();
-
-		START_PROFILE("Wait for device", PROF_CAT(Wait));
-		// waiting for Device permission to execute
-		device.mt_csEnter.Enter();
-
-		if (device.mt_bMustExit)
-		{
-			PROF_EVENT("Must exit");
-
-			device.mt_bMustExit = FALSE; // Important!!!
-			device.mt_csEnter.Leave(); // Important!!!
-			return;
-		}
-		// we has granted permission to execute
-		mt_Thread_marker = device.dwFrame;
-		STOP_PROFILE;
-
-		START_PROFILE("Process seqParallel", PROF_CAT(GameLogic));
-		for (u32 pit = 0; pit < device.seqParallel.size(); pit++)
-			device.seqParallel[pit]();
-		device.seqParallel.clear_not_free();
-		STOP_PROFILE;
-
-		START_PROFILE("Process seqFrameMT", PROF_CAT(GameLogic));
-		device.seqFrameMT.Process(rp_Frame);
-		STOP_PROFILE;
-
-		// demonized: While Renderer prepares frame and GPU renders it, use time opportunity to repeatedly call Lua GC with small step value
-		// Reduces stutters since less work will be done in main GC step or no work at all
-		{
-			PROF_EVENT("seqLuaGC", PROF_CAT(Script));
-			if (psLua_ParallelGC && Device.LuaGC)
-			{
-				// Do at least once
-				do
-				{
-					PROF_EVENT("LuaGC step", PROF_CAT(Script));
-					Device.LuaGCCount++;
-					if (Device.LuaGC() == 1) // 1 informs that GC cycle is complete
-					{
-						Device.LuaGCDone = true;
-						break;
-					}
-
-				} while (Device.isRendering && Device.LuaGCCount < psLua_ParallelGC_CallAmount);
-			}
-		}
-
-		START_PROFILE("Synchronization", PROF_CAT(Wait));
-		// now we give control to device - signals that we are ended our work
-		device.mt_csEnter.Leave();
-		// waits for device signal to continue - to start again
-		device.mt_csLeave.Enter();
-		// returns sync signal to device
-		device.mt_csLeave.Leave();
-		STOP_PROFILE;
-	}
-}
-
-#include "igame_level.h"
 
 void CRenderDevice::PreCache(u32 amount, bool b_draw_loadscreen, bool b_wait_user_input)
 {
@@ -361,6 +370,7 @@ float GetMonitorRefresh()
 }
 
 extern int ps_framelimiter;
+extern int ps_frame_time_smoothing; // xr_ioc_cmd.cpp
 extern u32 g_screenmode;
 
 CTimer FreezeTimer;
@@ -382,7 +392,7 @@ void mt_FreezeThread(void *ptr) {
 		START_PROFILE("Check timer", PROF_CAT(Debug));
 		if (FreezeTimer.GetElapsed_sec()*1000.f > freezetime)
 		{
-			FlushLog();
+			xrLogger::FlushLog();
 			repeatcheck = 5000.f;
 		}
 		STOP_PROFILE;
@@ -393,6 +403,8 @@ void mt_FreezeThread(void *ptr) {
 
 void CRenderDevice::on_idle()
 {
+	crash_report::beat(); // the hang watchdog: the main loop goes on (remote_console.h)
+
 	FreezeTimer.Start();
 
 	if (!b_is_Ready)
@@ -401,10 +413,11 @@ void CRenderDevice::on_idle()
 		return;
 	}
 
-	PROF_FRAME("X-RAY Primary thread");
-	PROF_EVENT();
+	remote_console::update();
 
-#if XRCORE_PROFILER == PROFILER_OPTICK
+	PROF_FRAME("Main Thread");
+
+	#if XRCORE_PROFILER == PROFILER_OPTICK
 	if (g_prof_capture_frames > 0 && --g_prof_capture_frames == 0)
 	{
 		PROF_STOP_CAPTURE();
@@ -422,12 +435,24 @@ void CRenderDevice::on_idle()
 	}
 #endif
 
+#ifndef DEDICATED_SERVER
+	// NVIDIA Reflex (r4_low_latency): the driver's sleep replaces the engine's frame wait for a game frame; the
+	// loading screen never sleeps. Without Reflex the engine paces: the frame starts when the display queue has
+	// room (r4_swap_wait), and just in time for the GPU (r4_frame_jit)
+	if (m_pRender->LowLatencyActive() && g_loading_events.empty() && !dwPrecacheFrame)
+		m_pRender->LowLatencyFrameBegin();
+	else
+		m_pRender->WaitFrame(g_loading_events.empty() && !dwPrecacheFrame);
+#endif
+	for (float& ms : g_mt_ms) // the frame pacing took the last frame's
+		ms = 0.f;
+
 #ifdef DEDICATED_SERVER
     u32 FrameStartTime = TimerGlobal.GetElapsed_ms();
 #endif
 
 	START_PROFILE("Set stat gathering", PROF_CAT(Debug));
-	if (psDeviceFlags.test(rsStatistic))
+	if (psDeviceFlags.test(rsStatistic) || g_stats_gather_timers)
 		g_bEnableStatGather = TRUE;
 	else g_bEnableStatGather = FALSE;
 	STOP_PROFILE;
@@ -436,9 +461,12 @@ void CRenderDevice::on_idle()
 	{
 		// Loads lower the perf hub's gate, so the hub skips the frames they span
 		frame_record_on = false;
-		PROF_EVENT("Pop loading event", PROF_CAT(Scene));
-		if (g_loading_events.front()())
-			g_loading_events.pop_front();
+		{
+			PROF_EVENT("Loading...", PROF_CAT(UI));
+			if (g_loading_events.front()())
+				g_loading_events.pop_front();
+		}
+		PROF_EVENT("LoadDraw", PROF_CAT(UI));
 		pApp->LoadDraw();
 		return;
 	}
@@ -449,14 +477,44 @@ void CRenderDevice::on_idle()
 		g_SASH.StartBenchmark();
 	}
 
+	if (Device.ModelDefferClear)
+	{
+		Device.ModelDefferClear();
+	}
+
+	{
+				PROF_EVENT("seqParallelBeforRender", PROF_CAT(GameLogic));
+		xrCriticalSectionGuard guard(&Device.seqParallelBeforRenderCS);
+
+		// A callback invoked here can destroy an object that owns a particle
+		// group, and PS::CParticleGroup::SItem::~SItem cancels its own pending
+		// entry in this very vector. That cancellation clears the entry in
+		// place instead of erasing it, so the vector never changes size while
+		// we walk it. Skip the cleared entries; the clear() below drops them.
+		// Index by position and copy each delegate before invoking it, so an
+		// entry appended by a callback is still handled safely.
+		for (size_t it = 0; it < Device.seqParallelBeforRender.size(); ++it)
+		{
+			auto Callback = Device.seqParallelBeforRender[it];
+			if (Callback)
+				Callback();
+		}
+
+		Device.seqParallelBeforRender.clear();
+	}
+
 	// The perf hub raises the gate in seqFrame, so it holds from FrameMove to the next
 	if (frame_record_on)
 		frame_record.start = CPU::QPC();
 	FrameMove();
 	const bool record = frame_record_on;
-	// The hub reads the last loop's spins in FrameMove, so this loop counts from here
-	if (record)
-		frame_record.wait = 0;
+
+    if (g_pGamePersistent != nullptr)
+    {
+        PROF_EVENT("Update Particles", PROF_CAT(VFX));
+        g_pGamePersistent->UpdateParticles();
+    }
+    secondary_tasks.run(&XRay::Engine::PreRenderThread);
 
 	// Precache
 	if (dwPrecacheFrame)
@@ -478,16 +536,34 @@ void CRenderDevice::on_idle()
 	START_PROFILE("Matrices", PROF_CAT(Camera));
 	mFullTransform.mul(mProject, mView);
 	mFullTransformHud.mul(mProjectHud, mView);
+	mFullTransformCam.mul(mProjectCam, mView);
 	mFullTransformCamAttached.mul(mProjectCamAttached, mView);
 	mFullTransform3DIcons.mul(mProject3DIcons, mView);
 	m_pRender->SetCacheXform(mView, mProject);
 
+	mViewHud_prev = mViewHud;
+	mProjectHud_prev = mProjectHud;
+	mFullTransformHud_prev = mFullTransformHud;
+	mViewCam_prev = mViewCam;
+	mProjectCam_prev = mProjectCam;
+	mFullTransformCam_prev = mFullTransformCam;
+
 	// Previous frame data -- 
 	mView_prev = mView_saved;
 	mProject_prev = mProject_saved;
-	//mFullTransform_prev = mFullTransform_saved; // Unused?
+	mFullTransform_prev = mFullTransform_saved; // Unused?
 
 	m_pRender->SetCacheXform_prev(mView_prev, mProject_prev);
+
+	mProjectHud.build_projection(deg2rad(psHUD_FOV * 83.f), fASPECT, R_VIEWPORT_NEAR, g_pGamePersistent->Environment().CurrentEnv->far_plane);
+	mProjectCam.build_projection(deg2rad(psCamAttachedFOV * psCAM_ATTACHED_FOV), fASPECT, R_VIEWPORT_NEAR, g_pGamePersistent->Environment().CurrentEnv->far_plane);
+	mProjectCamAttached = mProjectCam;
+	
+	mViewHud.set(mView);
+	mViewCam.set(mView);
+	mFullTransformHud.mul(mProjectHud, mViewHud);
+	mFullTransformCam.mul(mProjectCam, mViewCam);
+	mFullTransformCamAttached = mFullTransformCam;
 
 	// Save previous frame grass benders data
 	IGame_Persistent::grass_data& GData = g_pGamePersistent->grass_shader_data;
@@ -511,22 +587,29 @@ void CRenderDevice::on_idle()
 
 	vCameraPosition_saved = vCameraPosition;
 	mFullTransform_saved = mFullTransform;
-	mView_saved = mView;
-	mProject_saved = mProject;
+	// Only the matrices that become next frame's mView_prev/mProject_prev are held on 3D scope frames;
+	// vCameraPosition_saved and mFullTransform_saved are this frame's camera for detail and culling threads
+	if (!(g_svp_keep_main_prev && m_SecondViewport.IsSVPFrame()))
+	{
+		mView_saved = mView;
+		mProject_saved = mProject;
+	}
+
 	STOP_PROFILE;
+
+    // TODO: Try to move this upper
+    secondary_tasks.run(&XRay::Engine::PreRenderPostTransformsThread);
+	if (mt_calc_bones)
+		secondary_tasks.run(&XRay::Engine::CalculateBonesThread);
+	else
+		XRay::Engine::CalculateBonesThread();
 
 	Device.isRendering = true;
-	Device.LuaGCCount = 0;
 	Device.LuaGCDone = false;
+	Device.LuaGCCount = 0;
 
-	// *** Resume threads
-	// Capture end point - thread must run only ONE cycle
-	// Release start point - allow thread to run
-	START_PROFILE("Resume threads", PROF_CAT(Wait));
-	mt_csLeave.Enter();
-	mt_csEnter.Leave();
-	STOP_PROFILE;
-
+	secondary_tasks.run(&XRay::Engine::GameThread);
+	
 	if (record)
 		frame_record.cap[0] = CPU::QPC();
 #ifdef ECO_RENDER // ECO_RENDER START
@@ -572,33 +655,23 @@ void CRenderDevice::on_idle()
 			RENDER_SCOPE(stats);
 			Statistic->Show();
 		}
+		else if (g_stats_gather_timers)
+			Statistic->UpdateTimers();
 
 		End();
 	}
 	Statistic->RenderTOTAL_Real.End();
 	Statistic->RenderTOTAL_Real.FrameEnd();
 	Statistic->RenderTOTAL.accum = Statistic->RenderTOTAL_Real.accum;
-#endif // #ifndef DEDICATED_SERVER
+#endif 
 	Device.isRendering = false;
 
-	// *** Suspend threads
-	// Capture startup point
-	// Release end point - allow thread to wait for startup point
-	if (record)
+		if (record)
 		frame_record.join[0] = CPU::QPC();
-	START_PROFILE("Suspend threads", PROF_CAT(Wait));
-	mt_csEnter.Enter();
-	mt_csLeave.Leave();
-	STOP_PROFILE;
-
-	// Ensure, that second thread gets chance to execute anyway
-	if (dwFrame != mt_Thread_marker)
 	{
-		PROF_EVENT("Execute second thread", PROF_CAT(GameLogic));
-		for (u32 pit = 0; pit < Device.seqParallel.size(); pit++)
-			Device.seqParallel[pit]();
-		Device.seqParallel.clear_not_free();
-		seqFrameMT.Process(rp_Frame);
+		PROF_EVENT("secondary_tasks.wait", PROF_CAT(Wait));
+		mt_timed t(mt_t_wait);
+		secondary_tasks.wait();
 	}
 	if (record)
 	{
@@ -648,15 +721,22 @@ void CRenderDevice::message_loop()
 #endif
 	MSG msg;
 	PeekMessage(&msg, NULL, 0U, 0U, PM_NOREMOVE);
+	u64 loop_start = CPU::QPC();
+	u32 handled = 0;
 	while (msg.message != WM_QUIT)
 	{
 		if (PeekMessage(&msg, NULL, 0U, 0U, PM_REMOVE))
 		{
 			TranslateMessage(&msg);
 			DispatchMessage(&msg);
+			++handled;
 			continue;
 		}
+		g_msg_loop_ms = float(double(CPU::QPC() - loop_start) * 1000.0 / double(CPU::qpc_freq));
+		g_msg_loop_count = handled;
 		on_idle();
+		loop_start = CPU::QPC();
+		handled = 0;
 	}
 }
 
@@ -702,40 +782,47 @@ void CRenderDevice::Run()
 		u32 time_local = TimerAsync();
 		Timer_MM_Delta = time_system - time_local;
 	}
-	// Start all threads
-	// InitializeCriticalSection (&mt_csEnter);
-	// InitializeCriticalSection (&mt_csLeave);
-	mt_csEnter.Enter();
-	mt_bMustExit = FALSE;
+
+	// Start extra threads
 	thread_spawn(mt_FreezeThread, "Freeze detecting thread", 0, 0);
-	thread_spawn(mt_Thread, "X-RAY Secondary thread", 0, this);
 	thread_spawn(mt_DiscordThread, "X-RAY Discord thread", 0, 0);
+
 	// Message cycle
 	seqAppStart.Process(rp_AppStart);
-	m_pRender->ClearTarget();
+
+	//m_pRender->ClearTarget();
 	SetForegroundWindow(m_hWnd);
 	message_loop();
+
 	seqAppEnd.Process(rp_AppEnd);
-	// Stop Balance-Thread
-	mt_bMustExit = TRUE;
-	mt_csEnter.Leave();
-	while (mt_bMustExit) Sleep(0);
-	// DeleteCriticalSection (&mt_csEnter);
-	// DeleteCriticalSection (&mt_csLeave);
+
+	secondary_tasks.wait();
+	ParticleWorkerCallback.clear();
 }
 
 u32 app_inactive_time = 0;
 u32 app_inactive_time_start = 0;
 
+// A long one to the log (stat_frame_pacing): whose OnFrame
+static void __fastcall rp_Frame_timed(void* p)
+{
+	const u64 t0 = CPU::QPC();
+	static_cast<pureFrame*>(p)->OnFrame();
+	const double ms = double(CPU::QPC() - t0) * 1000.0 / double(CPU::qpc_freq);
+	if (ms > 20.0)
+		Msg("* [Frame] %.1f ms: %s's OnFrame", ms, typeid(*static_cast<pureFrame*>(p)).name());
+}
+
 void CRenderDevice::FrameMove()
 {
-	PROF_EVENT(PROF_CAT(GameLogic));
+	PROF_EVENT("Render: Frame Move", PROF_CAT(Rendering));
 
 	if (InterlockedExchange(&g_monitor_list_dirty, 0))
 		refresh_vid_monitor_list();
 
 	dwFrame++;
 	Core.dwFrame = dwFrame;
+	renderdoc_poll_captures();
 	dwTimeContinual = TimerMM.GetElapsed_ms() - app_inactive_time;
 	if (psDeviceFlags.test(rsConstantFPS))
 	{
@@ -752,6 +839,14 @@ void CRenderDevice::FrameMove()
 		dwTimeDelta = 33;
 		dwTimeGlobal += 33;
 	}
+	else if (g_dbg_freeze)
+	{
+		// dbg_freeze: time stands still (game logic, wind, particles, shader timers, the upscaler's jitter), frames
+		// keep rendering: the same view renders the same image, for comparing render changes by screenshots
+		fTimeDelta = 0.f;
+		dwTimeDelta = 0;
+		Timer.Start();
+	}
 	else
 	{
 		PROF_EVENT("Timer FPS", PROF_CAT(Debug));
@@ -759,7 +854,15 @@ void CRenderDevice::FrameMove()
 		// Timer
 		float fPreviousFrameTime = Timer.GetElapsed_sec();
 		Timer.Start(); // previous frame
-		fTimeDelta = 0.1f * fTimeDelta + 0.9f * fPreviousFrameTime;
+		// r__frame_time_smoothing: the step is the mean of the last two frame intervals. The DX12 exe's frame starts can
+		// come in pairs (12 and 21 ms with the recording worker while the GPU shows a frame every 16.4 ms): motion
+		// stepped by them judders on an evenly paced screen. The mean follows the screen; the game's time falls behind
+		// the clock by half a frame at most
+		static float s_prev_frame_time = 0.f;
+		const float step = ps_frame_time_smoothing && s_prev_frame_time > 0.f ? 0.5f * (fPreviousFrameTime + s_prev_frame_time)
+		                                                                        : fPreviousFrameTime;
+		s_prev_frame_time = fPreviousFrameTime;
+		fTimeDelta = 0.1f * fTimeDelta + 0.9f * step;
 		// smooth random system activity - worst case ~7% error
 		//fTimeDelta = 0.7f * fTimeDelta + 0.3f*fPreviousFrameTime; // smooth random system activity
 		if (fTimeDelta > .1f)
@@ -774,24 +877,22 @@ void CRenderDevice::FrameMove()
 		dwTimeGlobal = TimerGlobal.GetElapsed_ms();
 		dwTimeDelta = dwTimeGlobal - _old_global;
 	}
+
 	// Frame move
 	Statistic->EngineTOTAL.Begin();
 
 	ShaderBus::frame_latch();
 
-	// TODO: HACK to test loading screen.
-	//if(!g_bLoaded)
 	START_PROFILE("Process seqFrame", PROF_CAT(GameLogic));
-	Device.seqFrame.Process(rp_Frame);
+	Device.seqFrame.Process(g_bEnableStatGather ? rp_Frame_timed : rp_Frame);
 	STOP_PROFILE;
+	
 	g_bLoaded = TRUE;
-	//else
-	// seqFrame.Process(rp_Frame);
+	
 	Statistic->EngineTOTAL.End();
 }
 
 ENGINE_API BOOL bShowPauseString = TRUE;
-#include "IGame_Persistent.h"
 
 void CRenderDevice::Pause(BOOL bOn, BOOL bTimer, BOOL bSound, LPCSTR reason)
 {

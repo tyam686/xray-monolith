@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "player_hud_legs.h"
 #include "player_hud.h"
+#include "camera_flight.h"
 #include "actor.h"
 #include "inventory_item.h"
 #include "Inventory.h"
@@ -224,8 +225,8 @@ void player_legs_controller::update(CActor* actor, bool isShadowPass)
         copy_bones_from_actor(actor);
 
     m_legs_transform.set(actor->XFORM());
-    if (legs_attach_to_camera && pDemoRecords.empty())
-        m_legs_transform.c.set(Device.vCameraPosition.x, m_legs_transform.c.y, Device.vCameraPosition.z);
+    if (legs_attach_to_camera && pDemoRecords.empty() && !camera_flight::playing())
+        m_legs_transform.c.set(Device.vCameraPosition.x, m_legs_transform.c.y, Device.vCameraPosition.z);       
 
     Fvector fwd = m_legs_transform.k;
     fwd.y = 0.f;
@@ -238,7 +239,7 @@ void player_legs_controller::update(CActor* actor, bool isShadowPass)
     actor->XFORMShadow.translate_over(m_legs_transform.c);
 }
 
-void player_legs_controller::render(bool isShadowPass)
+void player_legs_controller::render(IDSGraphManager* DM, bool isShadowPass)
 {
     IKinematics* model = isShadowPass ? m_shadow_model : m_model;
     if (!model)
@@ -256,6 +257,5 @@ void player_legs_controller::render(bool isShadowPass)
     if (!visual)
         return;
 
-    ::Render->set_Transform(&m_legs_transform);
-    ::Render->add_Visual(visual);
+    DM->add_Dynamic(visual, &m_legs_transform);
 }

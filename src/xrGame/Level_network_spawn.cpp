@@ -15,17 +15,21 @@ void CLevel::cl_Process_Spawn(NET_Packet& P)
 	// Begin analysis
 	shared_str s_name;
 	P.r_stringZ(s_name);
+	PROF_EVENT("CLevel::cl_Process_Spawn", PROF_CAT(GameLogic));
 
 	//Msg("cl_Process_Spawn spawning %s", s_name.c_str());
 
 	// Create DC (xrSE)
-	CSE_Abstract* E = F_entity_Create(*s_name);
-	R_ASSERT2(E, *s_name);
+	CSE_Abstract* E;
+	{
+		PROF_EVENT("spawn: server entity");
+		E = F_entity_Create(*s_name);
+		R_ASSERT2(E, *s_name);
 
-
-	E->Spawn_Read(P);
-	if (E->s_flags.is(M_SPAWN_UPDATE))
-		E->UPDATE_Read(P);
+		E->Spawn_Read(P);
+		if (E->s_flags.is(M_SPAWN_UPDATE))
+			E->UPDATE_Read(P);
+	}
 
 	if (!E->match_configuration())
 	{
@@ -108,29 +112,62 @@ void CLevel::g_sv_Spawn(CSE_Abstract* E)
 
 	// Client spawn
 	//	T.Start		();
-	CObject* O = Objects.Create(*E->s_name);
+	CObject* O;
+	{
+		PROF_EVENT("spawn: create object");
+		O = Objects.Create(*E->s_name);
+	}
 	// Msg				("--spawn--CREATE: %f ms",1000.f*T.GetAsync());
 
 	//	T.Start		();
 #ifdef DEBUG_MEMORY_MANAGER
 	mem_alloc_gather_stats		(false);
 #endif // DEBUG_MEMORY_MANAGER
-	if (0 == O || (!O->net_Spawn(E)))
+
+    if (0 == O)
+    {
+        Msg("! Failed to spawn entity '%s', O is nullptr", *E->s_name);
+        return;
+    }
+
+	bool spawned;
 	{
+		PROF_EVENT("spawn: net_Spawn");
+		// And by class (profiler rows "net_Spawn <class>"): where spawning online spends its time
+		static xr_unordered_flat_map<CLASS_ID, xr_prof::desc*> by_class;
+		xr_prof::desc*& d = by_class[E->m_tClassID];
+		if (!d)
+		{
+			string16 cls;
+			CLSID2TEXT(E->m_tClassID, cls);
+			string64 name;
+			xr_sprintf(name, "net_Spawn %s", _Trim(cls));
+			d = xr_new<xr_prof::desc>("", xr_strdup(name));
+		}
+		xr_prof::scope class_scope(*d);
+		spawned = !!O->net_Spawn(E);
+	}
+	if (!spawned)
+	{
+        Msg("! Failed to spawn entity '%s', net_Spawn failed", *E->s_name);
 		O->net_Destroy();
 		if (!g_dedicated_server)
 			client_spawn_manager().clear(O->ID());
 		Objects.Destroy(O);
 		Msg("! Failed to spawn entity '%s'", *E->s_name);
+
 #ifdef DEBUG_MEMORY_MANAGER
 		mem_alloc_gather_stats	(!!psAI_Flags.test(aiDebugOnFrameAllocs));
 #endif // DEBUG_MEMORY_MANAGER
+
 	}
 	else
 	{
+
 #ifdef DEBUG_MEMORY_MANAGER
 		mem_alloc_gather_stats	(!!psAI_Flags.test(aiDebugOnFrameAllocs));
 #endif // DEBUG_MEMORY_MANAGER
+
 		if (!g_dedicated_server)
 			client_spawn_manager().callback(O);
 		//Msg			("--spawn--SPAWN: %f ms",1000.f*T.GetAsync());
@@ -175,6 +212,7 @@ void CLevel::g_sv_Spawn(CSE_Abstract* E)
 			GEN.write_start();
 			GEN.read_start();
 			GEN.w_u16(u16(O->ID()));
+			PROF_EVENT("spawn: take ownership");
 			cl_Process_Event(E->ID_Parent, GE_OWNERSHIP_TAKE, GEN);
 			//*/
 		}
@@ -201,6 +239,7 @@ void CLevel::g_sv_Spawn(CSE_Abstract* E)
 	//---------------------------------------------------------
 	Game().OnSpawn(O);
 	//---------------------------------------------------------
+
 #ifdef DEBUG_MEMORY_MANAGER
 	if (g_bMEMO) {
 		lua_gc					(ai().script_engine().lua(),LUA_GCCOLLECT,0);
@@ -208,6 +247,7 @@ void CLevel::g_sv_Spawn(CSE_Abstract* E)
 		Msg						("* %20s : %lld bytes, %d ops", *E->s_name,Memory.mem_usage()-E_mem, Memory.stat_calls );
 	}
 #endif // DEBUG_MEMORY_MANAGER
+
 }
 
 CSE_Abstract* CLevel::spawn_item(LPCSTR section, const Fvector& position, u32 level_vertex_id, u16 parent_id,
