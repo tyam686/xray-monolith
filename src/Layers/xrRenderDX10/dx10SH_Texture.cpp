@@ -397,6 +397,7 @@ void CTexture::apply_load(u32 dwStage)
 #ifdef DEBUG
             Msg("* [TexReload] queued: %s", cName.c_str());
 #endif // DEBUG
+#ifdef USE_DX11
             CTexture* self = this;
             static DWORD this_thread_id = 0;
             this_thread_id = GetCurrentThreadId();
@@ -405,6 +406,10 @@ void CTexture::apply_load(u32 dwStage)
                 if (this_thread_id != GetCurrentThreadId()) { PROF_THREAD("X-Ray PPL Thread") }
                 self->Load();
             });
+#else
+            // No dx11 streaming queue in this renderer build: load inline, as before the queue
+            Load();
+#endif
         }
         // Bind nothing (or whatever is already there, e.g. mid-flight from an
         // in-flight Load()) for this call. apply_normal() waits out any in-flight

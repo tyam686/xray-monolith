@@ -101,7 +101,6 @@ namespace
 void CRender::Render()
 {
 		RCache.constants_epoch++; // per-frame constant handlers run once per render (R_constant_setup::per_frame)
-	PIX_EVENT(CRender_Render);
 	PIX_EVENT_C(CRender_Render, dx10_marker_frame);
 	dx10_annotate_frame();
 	dxRenderDeviceRender::Instance().LowLatencyRenderBegin();
@@ -246,7 +245,7 @@ void CRender::Render()
 	if (scope_3D_fake_enabled)
 	{
 				PIX_EVENT(DEFER_SCOPE_ZB_COPY);
-		ID3D11Resource* zbuffer_res;
+		ID3DResource* zbuffer_res; // aliased to dx12::Resource under USE_DX12
 		HW.pBaseZB->GetResource(&zbuffer_res);
 		HW.pContext->CopyResource(RImplementation.Target->rt_tempzb->pSurface, zbuffer_res);
 #ifdef USE_DX12

@@ -1023,6 +1023,18 @@ void CRenderTarget::phase_wallmarks()
 }
 
 void CRenderTarget::phase_combine_volumetric()
+{
+	PIX_EVENT(phase_combine_volumetric);
+	u32 Offset = 0;
+	//Fvector2	p0,p1;
+
+	//	TODO: DX10: Remove half pixel offset here
+
+	//u_setrt(rt_Generic_0,0,0,HW.pBaseZB );			// LDR RT
+	if (!RImplementation.o.dx10_msaa)
+		u_setrt(rt_Generic_0, rt_Generic_1, 0, HW.pBaseZB);
+	else
+		u_setrt(rt_Generic_0_r, rt_Generic_1_r, 0, RImplementation.Target->rt_MSAADepth->pZRT);
 	//	Sets limits to both render targets
 	RCache.set_ColorWriteEnable(D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
 	{

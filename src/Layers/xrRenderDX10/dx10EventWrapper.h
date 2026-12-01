@@ -2,6 +2,8 @@
 
 struct ID3DUserDefinedAnnotation;
 
+namespace dx12 { class Context; } // D3D12: the context wrapper carries the PIX events
+
 // The Event Browser tints a region only on the D3DPERF path
 enum dx10_marker_color : u32
 {
@@ -21,6 +23,7 @@ void dx10_annotate_frame();
 class dxPixEventWrapper
 {
     ID3DUserDefinedAnnotation* annotation;
+    dx12::Context* dx12_annotation; // D3D12: the context wrapper carries the PIX events
     bool perf_event;
     u32 gpu_scope;
 

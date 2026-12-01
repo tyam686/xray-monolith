@@ -69,15 +69,43 @@ namespace
 
         return cached_sink;
     }
+
+#ifdef USE_DX12
+    dx10_marker_sink dx10_sink(dx12::Context* annotation)
+    {
+        static thread_local dx12::Context* cached_annotation = nullptr;
+        static thread_local u32 cached_frame = u32(-1);
+        static thread_local dx10_marker_sink cached_sink = dx10_sink_none;
+
+        if (cached_annotation != annotation || cached_frame != Device.dwFrame)
+        {
+            cached_annotation = annotation;
+            cached_frame = Device.dwFrame;
+
+            // RenderDoc leaves the annotation status clear until a capture starts
+            const bool listening = renderdoc_api_live() || annotation->GetStatus() != FALSE;
+
+            cached_sink = dx10_sink_none;
+            if (listening)
+                cached_sink = dx10_perf().hooked() ? dx10_sink_perf : dx10_sink_annotation;
+        }
+
+        return cached_sink;
+    }
+#endif
 }
 
-dxPixEventWrapper::dxPixEventWrapper(LPCWSTR wszName, u32 color) : annotation(nullptr), perf_event(false),
+dxPixEventWrapper::dxPixEventWrapper(LPCWSTR wszName, u32 color) : annotation(nullptr), dx12_annotation(nullptr), perf_event(false),
     gpu_scope(ps_r__gpu_timeline ? gpu_timeline::scope_begin(wszName) : gpu_timeline::no_scope)
 {
 #ifdef USE_DX11
     gpu_profiler::event_begin(wszName); // GPU time per scope for the performance overlay
 #endif
+#ifdef USE_DX12
+    dx12::Context* const listener = HW.pAnnotation; // same BeginEvent/EndEvent/SetMarker/GetStatus calls
+#else
     ID3DUserDefinedAnnotation* const listener = HW.pAnnotation;
+#endif
     if (!listener)
         return;
 
@@ -92,7 +120,11 @@ dxPixEventWrapper::dxPixEventWrapper(LPCWSTR wszName, u32 color) : annotation(nu
     }
 
     if (listener->BeginEvent(wszName) >= 0)
+#ifdef USE_DX12
+        dx12_annotation = listener;
+#else
         annotation = listener;
+#endif
 }
 
 dxPixEventWrapper::~dxPixEventWrapper()
@@ -102,8 +134,13 @@ dxPixEventWrapper::~dxPixEventWrapper()
 #endif
     if (perf_event)
         dx10_perf().end();
+#ifdef USE_DX12
+    else if (dx12_annotation)
+        dx12_annotation->EndEvent();
+#else
     else if (annotation)
         annotation->EndEvent();
+#endif
 
     if (gpu_scope != gpu_timeline::no_scope)
         gpu_timeline::scope_end(gpu_scope);
