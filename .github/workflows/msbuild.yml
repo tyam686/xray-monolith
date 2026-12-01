@@ -208,8 +208,7 @@ jobs:
 
     - name: Checkout repo
       uses: actions/checkout@v7.0.1
-      with:
-        # ref: all-in-one-vs2022-wpo-mt  # fixed: mt code is merged into this branch; checkout the pushed branch like build-job does
+      # ref: all-in-one-vs2022-wpo-mt  # mt code is merged into this branch; checkout the pushed branch like build-job does
 
     - name: Init submodules
       uses: snickerbockers/submodules-init@v4
@@ -315,7 +314,7 @@ jobs:
     
     - name: Get Datetime
       id: datetime
-      run: echo "::set-output name=today::$(date +'%-Y.%-m.%-d')"
+      run: echo "today=$(date +'%-Y.%-m.%-d')" >> "$GITHUB_OUTPUT"
         
     # Use the output from the `datetime` step
     - name: Get Version
