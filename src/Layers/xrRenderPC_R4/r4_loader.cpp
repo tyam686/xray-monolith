@@ -442,9 +442,10 @@ void CRender::level_Load(IReader* fs)
 			ps_r__hom_engine, occ_w, occ_h);
 	}
 
-	// Lights
-	// pApp->LoadTitle			("Loading lights...");
-	LoadLights(fs);
+		// Lights
+		// pApp->LoadTitle			("Loading lights...");
+		LoadLights(fs);
+	}
 
 	// End
 	pApp->LoadEnd();

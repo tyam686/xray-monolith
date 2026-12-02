@@ -67,7 +67,7 @@ void dxApplicationRender::draw_screen_fade(float alpha)
 		m_fade_geom.create(FVF::F_TL, RCache.Vertex.Buffer(), RCache.QuadIB);
 	}
 	const u32 C = color_rgba(0, 0, 0, iFloor(clampr(alpha, 0.f, 1.f) * 255.f + 0.5f));
-	const float w = float(Device.dwRenderWidth), h = float(Device.dwRenderHeight);
+	const float w = float(Device.dwWidth), h = float(Device.dwHeight);
 	u32 vOffset = 0;
 	FVF::TL* verts = (FVF::TL*)RCache.Vertex.Lock(4, m_fade_geom->vb_stride, vOffset);
 	verts->set(0.f, h, C, 0, 0);

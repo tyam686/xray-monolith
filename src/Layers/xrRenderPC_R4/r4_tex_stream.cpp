@@ -173,16 +173,30 @@ namespace
 {
         // Folder prefixes (lower case, from gamedata/textures/); tex_residency.ltx's weather/weapon/character
         // sections' folders line overrides them (comma separated). The first class that matches wins.
-        xr_vector<xr_string> s_weather = { "env\\" };
-        xr_vector<xr_string> s_weapon = { "wpn\\", "weapons\\", "ammo\\", "addons\\" };
-        xr_vector<xr_string> s_character = { "act\\", "npc\\", "monsters\\", "stalkers\\" };
+        xr_vector<xr_string> s_weather, s_weapon, s_character;
         bool s_loaded = false;
+
+        void fill_defaults()
+        {
+                if (!s_weather.empty())
+                        return;
+                s_weather.push_back("env\\");
+                s_weapon.push_back("wpn\\");
+                s_weapon.push_back("weapons\\");
+                s_weapon.push_back("ammo\\");
+                s_weapon.push_back("addons\\");
+                s_character.push_back("act\\");
+                s_character.push_back("npc\\");
+                s_character.push_back("monsters\\");
+                s_character.push_back("stalkers\\");
+        }
 
         void load_classes()
         {
                 if (s_loaded)
                         return;
                 s_loaded = true;
+                fill_defaults();
                 IReader* r = FS.r_open("$game_config$", "tex_residency.ltx");
                 if (!r)
                         return;
