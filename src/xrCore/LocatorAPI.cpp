@@ -464,6 +464,7 @@ void CLocatorAPI::archive::close()
 
 void CLocatorAPI::ProcessArchive(LPCSTR _path)
 {
+	PROF_EVENT("FS index: archive");
 	// find existing archive
 	shared_str path = _path;
 
