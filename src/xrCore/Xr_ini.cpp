@@ -176,7 +176,6 @@ CInifile::CInifile(IReader* F, LPCSTR path
 		if (it != CachedTexts.end())
 		{
 			DATA = it->second;
-			BuildSectIndex();
 			return;
 		}
 	}
