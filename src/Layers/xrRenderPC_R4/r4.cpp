@@ -1075,6 +1075,7 @@ static HRESULT create_shader(
 	bool const disasm
 )
 {
+	PROF_EVENT("create_shader");
 	HRESULT _result = E_FAIL;
 	if (pTarget[0] == 'p')
 	{
@@ -2100,6 +2101,7 @@ HRESULT CRender::shader_compile(
 	// r__shader_debug skips the cache read so a cached optimized blob does not shadow the debug build
 	if (!r__shader_debug && FS.exist(file_name))
 	{
+		PROF_EVENT("shader_compile: from the cache");
 		IReader* file = FS.r_open(file_name);
 		if (useGeneratedShaderCache)
 		{
@@ -2146,6 +2148,7 @@ HRESULT CRender::shader_compile(
 		DWORD compileFlags = Flags;
 		if (r__shader_debug)
 			compileFlags |= D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION;
+		PROF_EVENT("shader_compile: D3DCompile");
 		_result =
 			D3DCompile(
 				pSrcData,
