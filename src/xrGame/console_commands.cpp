@@ -2853,6 +2853,15 @@ void CCC_RegisterCommands()
 	CMD3(CCC_Mask, "ai_dbg_lua", &psAI_Flags, aiLua);
 #endif // MASTER_GOLD
 
+	CMD4(CCC_IntegerNotSaved, "rc_silent_level_changers", &g_rc_silent_level_changers, 0, 1);
+	// Frames rendered behind the loading screen after a level load, the camera turning around once (textures and
+	// shaders of the surroundings get loaded). Not saved while measuring
+	// Level changes behind a black screen, no "press any key" (CScreenFade)
+	CMD4(CCC_Integer, "fade_transitions", &g_fade_transitions, 0, 1);
+	// Ini section lookups by a hash index (1) or the binary search (0); 2 both, counting differences (stat_script_load)
+	// Script files that didn't change since they last compiled load from their bytecode
+	CMD4(CCC_IntegerNotSaved, "script_chunk_cache", &g_script_chunk_cache, 0, 1);
+
     // Moved lua_gcstep outside of DEBUG to allow for easier experimentation.
 	CMD4(CCC_Integer, "lua_gcstep", &psLUA_GCSTEP, 1, 1000);
 
