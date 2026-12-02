@@ -156,6 +156,12 @@ typename void CSXML_IdToIndex::InitInternal()
 	string_path xml_file;
 	int count = _GetItemCount(file_str);
 	int index = 0;
+	// The ids so far by their shared string (one per text): the duplicate check compared each new id with every one
+	// before it, making a shared string of both for every compare (seconds at the start with GAMMA's thousands of
+	// characters and dialogs)
+	xr_unordered_set<const void*> known_ids;
+	// A plain tag name: the items are walked from one to the next instead of from the first one for every index
+	const bool walk = !strchr(tag_name, ':');
 	for (int it = 0; it < count; ++it)
 	{
 		_GetItem(file_str, it, xml_file);
