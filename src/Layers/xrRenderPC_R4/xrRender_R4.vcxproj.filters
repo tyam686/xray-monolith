@@ -402,6 +402,12 @@
     <ClInclude Include="r4_volumetric_froxels.h">
       <Filter>Core_Target</Filter>
     </ClInclude>
+    <ClInclude Include="r4_tex_stream.h">
+      <Filter>Core_Target</Filter>
+    </ClInclude>
+    <ClInclude Include="r4_gpu_memory.h">
+      <Filter>Core_Target</Filter>
+    </ClInclude>
     <ClInclude Include="r4_native_graphics.h">
       <Filter>Core_Target</Filter>
     </ClInclude>
@@ -1117,6 +1123,12 @@
       <Filter>Core_Target</Filter>
     </ClCompile>
     <ClCompile Include="r4_volumetric_froxels.cpp">
+      <Filter>Core_Target</Filter>
+    </ClCompile>
+    <ClCompile Include="r4_tex_stream.cpp">
+      <Filter>Core_Target</Filter>
+    </ClCompile>
+    <ClCompile Include="r4_gpu_memory.cpp">
       <Filter>Core_Target</Filter>
     </ClCompile>
     <ClCompile Include="r4_native_graphics.cpp">

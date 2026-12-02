@@ -408,7 +408,8 @@ void CResourceManager::DeferredUpload()
 	xr_parallel_foreach(textures.begin(), textures.end(), [](CTexture* texture)
 	{
 		if (this_thread_id != GetCurrentThreadId()) { PROF_THREAD("X-Ray PPL Thread") }
-		texture->Load();
+		if (!texture->m_on_demand)
+			texture->Load();
 	});
 
 	Msg("texture loading time: %d", timer.GetElapsed_ms());
@@ -583,6 +584,7 @@ void CResourceManager::EvictStalledTextures() {
   u32 skip_unloaded = 0;
   u32 skip_refs    = 0;
   u32 skip_recent  = 0;
+  u32 skip_streamed = 0;
 #endif // DEBUG
 
   static xr_string s_evict_cursor;
@@ -603,6 +605,15 @@ void CResourceManager::EvictStalledTextures() {
   for (; I != m_textures.end() && scanned < batch_size; ++I, ++scanned) {
     CTexture *tex = I->second;
     if (tex->flags.bUser || tex->bNoEvict) {
+#ifdef USE_DX11
+        // Streamed textures (r4_tex_stream) manage their own memory: small with the level, whole while used
+        if (tex->m_stream) {
+#ifdef DEBUG
+            skip_streamed++;
+#endif // DEBUG
+            continue;
+        }
+#endif
 #ifdef DEBUG
       skip_user++;
 #endif // DEBUG

@@ -12,6 +12,7 @@
 #include "../xrRender/dxRenderDeviceRender.h"
 
 #include "../xrRenderDX10/dx10BufferUtils.h"
+#include "r4_gpu_memory.h"
 #include "../xrRenderDX10/3DFluid/dx103DFluidVolume.h"
 
 #include "../xrRender/FHierrarhyVisual.h"
@@ -368,6 +369,9 @@ void CRender::level_Load(IReader* fs)
 
 	if (!g_dedicated_server)
 	{
+		// Buffers created here count as level geometry; models and details set their own scope
+		gpu_memory::scope gpu_scope(gpu_memory::buf_level, "level geometry");
+
 		// the tree ranges have to exist before the shared ib is built
 		if (ps_r__tree_ib_reorder) tree_ib_prescan(fs);
 
@@ -440,10 +444,14 @@ void CRender::level_Load(IReader* fs)
 	b_loaded = TRUE;
 }
 
+namespace tex_streaming { void clear(); } // r4_tex_stream.cpp
+
 void CRender::level_Unload()
 {
 	if (0 == g_pGameLevel) return;
 	if (!b_loaded) return;
+
+	tex_streaming::clear();
 
 	GMBase.clear();
 	GMRainWet.clear();
