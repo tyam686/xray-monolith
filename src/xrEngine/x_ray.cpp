@@ -1054,10 +1054,6 @@ static void stat_startup_frame()
 		return;
 	g_stat_startup = false;
 	Msg("* [stat_startup] main menu");
-#if XRCORE_PROFILER == PROFILER_NONE
-	if (xr_prof::total_capture_active())
-		xr_prof::stop_capture();
-#endif
 	logTimestampsStartup = FALSE;
 }
 
