@@ -1,0 +1,165 @@
+name: Build DX11 (xray-gc64-vram)
+
+on:
+  push:
+    branches:
+      - "xray-gc64-vram"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional version tag to publish the single AnomalyDX11 zip as a GitHub Release (e.g. v0.3.0). Leave empty for a CI build only."
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-xray-gc64-vram-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SOLUTION_FILE_PATH: src/engine-vs2026.sln
+
+jobs:
+  build_dx11:
+    name: Build DX11 (x64)
+    runs-on: windows-2025-vs2026
+
+    steps:
+      - name: Configure Pagefile
+        uses: al-cheb/configure-pagefile-action@v1.3
+        with:
+          minimum-size: 8GB
+          maximum-size: 8GB
+          disk-root: "C:"
+
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Init submodules
+        uses: snickerbockers/submodules-init@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v3
+        with:
+          vs-version: "[18.0, 19.0)"
+          msbuild-architecture: "x64"
+
+      - name: Build DX11
+        working-directory: ${{ env.GITHUB_WORKSPACE }}
+        run: msbuild ${{ env.SOLUTION_FILE_PATH }} /p:Configuration=DX11 /p:Platform=x64 /m /nologo /v:minimal
+
+      - name: Upload DX11 Executable
+        uses: actions/upload-artifact@v4.6.0
+        with:
+          name: DX11_exe
+          path: ./_build/_game/bin_dbg/*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    needs: [build_dx11]
+    name: Publish DX11 Release (single zip)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: "Guard: never overwrite an existing tag or its release"
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}"; then
+            echo "::error::Tag ${TAG} already exists; refusing to touch its release. Pick a new tag (e.g. 2026.12.2-vram)."
+            exit 1
+          fi
+
+      - name: Resolve Release Tag
+        id: ver
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if echo "${TAG}" | grep -qiE -- '-(wip|alpha|beta|rc|pre)'; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "title=X-Ray Monolith: Next Gen ${TAG} (Pre-Release)" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "title=X-Ray Monolith: Next Gen ${TAG}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4.1.8
+
+      - name: Fetch NVIDIA Streamline 2.14.16 & DLSS 310.9.16 Runtime DLLs
+        run: |
+          set -euo pipefail
+          mkdir -p dlss_runtime
+          curl -fsSL -o streamline.zip "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip"
+          unzip -j -o streamline.zip \
+            "bin/x64/sl.interposer.dll" \
+            "bin/x64/sl.common.dll" \
+            "bin/x64/sl.dlss.dll" \
+            "bin/x64/sl.reflex.dll" \
+            "bin/x64/sl.pcl.dll" \
+            "bin/x64/nvngx_dlss.license.txt" \
+            "bin/x64/reflex.license.txt" \
+            -d dlss_runtime
+          unzip -p streamline.zip "license.txt" > dlss_runtime/streamline.license.txt
+          rm -f streamline.zip
+
+          curl -fsSL -o dlss_runtime/nvngx_dlss.dll "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll"
+
+          for f in sl.interposer.dll sl.common.dll sl.dlss.dll sl.reflex.dll sl.pcl.dll nvngx_dlss.dll; do
+            test -s "dlss_runtime/${f}" || { echo "Missing or empty DLL: ${f}"; exit 1; }
+          done
+          ls -lh dlss_runtime/
+
+      - name: Package Single AnomalyDX11 Release Zip
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          mkdir -p release/bin release/gamedata
+          cp -r gamedata/. release/gamedata/
+          mv DX11_exe/*.exe release/bin/
+          cp dlss_runtime/* release/bin/
+
+          test -s "release/bin/AnomalyDX11.exe" || { echo "AnomalyDX11.exe missing in build output:"; ls -l release/bin; exit 1; }
+
+          # zip is built from inside release/ so bin/ and gamedata/ are the top folders
+          cd release
+          zip -r "../xray-gc64-vram_${TAG}.zip" bin gamedata
+          cd ..
+          ls -lh "xray-gc64-vram_${TAG}.zip"
+
+      - name: Publish Release (zip only)
+        uses: softprops/action-gh-release@v2.3.2
+        with:
+          files: |
+            xray-gc64-vram_*.zip
+          tag_name: "${{ steps.ver.outputs.tag }}"
+          name: "${{ steps.ver.outputs.title }}"
+          prerelease: ${{ steps.ver.outputs.prerelease == 'true' }}
+          body: |
+            X-Ray Monolith: Next Gen v1.0.0-beta.5 (CnRJay/xray-monolith-gc64) with neXt-Ray's on-demand texture streaming and VRAM optimisations on the `xray-gc64-vram` branch.
+
+            - On-demand texture streaming (r4_tex_stream, on by default): world textures load small with the level and stream in whole on first use, unused ones return to the small version after r4_tex_stream_keep seconds (default 60)
+            - Weather sky textures on demand (r4_sky_on_demand, on by default)
+            - texture_lod DDS mip skipping that actually applies (D3DX11 ignored it), scope reticles kept at full detail
+            - GPU memory accounting (stat_gpu_memory) and texture use measurement (stat_tex_stream)
+            - Texture streaming crash fixes: the file list lookup lock and texture map snapshot (already in this base)
+
+            The zip contains AnomalyDX11.exe and its required files: the engine's gamedata (scripts, shaders, configs) and the NVIDIA Streamline/DLSS runtime DLLs for the upscaler functions.
+          token: "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Remove build artifacts
+        uses: c-hive/gha-remove-artifacts@v1.2.0
+        with:
+          age: "1 second"
