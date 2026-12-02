@@ -52,6 +52,10 @@ extern xr_task_group textures_load_tasks;
 // Measured on the Steam Deck: ~0.5 GB of GAMMA's ~2.4 GB of textures were bound in a minute of play
 extern int ps_r4_tex_stream; // xrRender_console.cpp, read when textures load
 extern int ps_r4_tex_stream_keep;
+extern int ps_r4_tex_stream_swap_mb; // MM-style: whole-texture bytes swapped in per frame at most (0 off)
+extern int ps_r4_tex_res_budget_mb;  // MM-style: texture VRAM budget of the pressure pass (0 off)
+extern int ps_r4_tex_res_pressure_batch; // MM-style: textures demoted in one pressure pass
+namespace tex_residency { bool exempt(LPCSTR name); u64 textures_vram(); } // r4_tex_stream.cpp
 extern thread_local int g_texture_load_skip;
 extern thread_local int g_texture_load_max_dim;
 extern thread_local int g_texture_load_lod_normal;
@@ -89,6 +93,11 @@ namespace tex_streaming
 	// Main thread, every frame: finished whole versions in, unused ones out
 	void update()
 	{
+		// r4_tex_stream_swap_mb (MM-style): the whole versions finished in one frame are swapped in at
+		// most this many MB, the rest wait for the next frames (a burst of finished background loads
+		// spreads out instead of hitching one frame)
+		u64 swapped_bytes = 0;
+		const u64 swap_cap = u64(_max(ps_r4_tex_stream_swap_mb, 0)) << 20;
 		for (size_t i = 0; i < s_loading.size();)
 		{
 			CTexture* T = &*s_loading[i];
@@ -99,7 +108,13 @@ namespace tex_streaming
 			}
 			if (T->m_stream == 2)
 			{
+				if (swap_cap && swapped_bytes + T->m_stream_pending_mem > swap_cap)
+				{
+					i++; // its swap waits for a later frame
+					continue;
+				}
 				T->stream_swap_in();
+				swapped_bytes += T->m_stream_pending_mem;
 				if (T->m_stream == 3)
 					s_whole.push_back(s_loading[i]);
 			}
@@ -121,9 +136,53 @@ namespace tex_streaming
 				continue;
 			}
 			if (T->m_stream == 3)
+			{
+				// MM-style residency (r4_tex_res_*): weather and weapon class textures stay whole once
+				// streamed (tex_residency.ltx picks the folders), so weather cycles and first-person
+				// weapon detail don't pop back to the small versions
+				if (tex_residency::exempt(*T->cName))
+				{
+					i++;
+					continue;
+				}
 				T->stream_evict();
+			}
 			s_whole[i] = s_whole.back();
 			s_whole.pop_back();
+		}
+
+		// The pressure pass (r4_tex_res_budget_mb, MM-style): the texture VRAM over the budget, the
+		// least recently used whole streamed textures go back to their small versions, at most
+		// ps_r4_tex_res_pressure_batch per sweep, until it fits or nothing demotable is left
+		if (ps_r4_tex_res_budget_mb > 0 && s_whole.size() > 1)
+		{
+			const u64 budget = u64(ps_r4_tex_res_budget_mb) << 20;
+			u64 vram = tex_residency::textures_vram();
+			if (vram > budget)
+			{
+				std::sort(s_whole.begin(), s_whole.end(), [](const ref_texture& a, const ref_texture& b)
+				{
+					return a->m_last_used < b->m_last_used;
+				});
+				u32 demoted = 0;
+				for (size_t i = 0; i < s_whole.size() && vram > budget && demoted < u32(_max(ps_r4_tex_res_pressure_batch, 1));)
+				{
+					CTexture* T = &*s_whole[i];
+					if (T->m_stream == 3 && !tex_residency::exempt(*T->cName))
+					{
+						vram -= u64(T->flags.MemoryUsage > T->m_stream_small_mem ? T->flags.MemoryUsage - T->m_stream_small_mem : 0);
+						T->stream_evict();
+						demoted++;
+						s_whole[i] = s_whole.back();
+						s_whole.pop_back();
+						continue;
+					}
+					i++;
+				}
+				if (demoted)
+					Msg("* [Texture streaming] pressure: textures %.0f MB over the %d MB budget, %u demoted to small",
+					    double(vram > budget ? vram - budget : 0) / (1024.0 * 1024.0), ps_r4_tex_res_budget_mb, demoted);
+			}
 		}
 	}
 

@@ -156,3 +156,103 @@ void note_bound(CTexture* T)
 		s_bound.insert(u64(size_t(T)));
 }
 }
+
+// ---------------------------------------------------------------------------
+// MM-Engine-style texture residency (r4_tex_res_*): classes by path, a VRAM budget with pressure
+// demotion, and tex_stream_restore. The cvars live in xrRender_console.cpp, the sweep and the
+// pressure pass in dx10SH_Texture.cpp's tex_streaming::update.
+extern int ps_r4_tex_res_weather;
+extern int ps_r4_tex_res_weapon;
+extern int ps_r4_tex_res_character;
+extern int ps_r4_tex_res_budget_mb;
+extern int ps_r4_tex_res_pressure_batch;
+
+namespace tex_residency
+{
+namespace
+{
+        // Folder prefixes (lower case, from gamedata/textures/); tex_residency.ltx's weather/weapon/character
+        // sections' folders line overrides them (comma separated). The first class that matches wins.
+        xr_vector<xr_string> s_weather = { "env\\" };
+        xr_vector<xr_string> s_weapon = { "wpn\\", "weapons\\", "ammo\\", "addons\\" };
+        xr_vector<xr_string> s_character = { "act\\", "npc\\", "monsters\\", "stalkers\\" };
+        bool s_loaded = false;
+
+        void load_classes()
+        {
+                if (s_loaded)
+                        return;
+                s_loaded = true;
+                IReader* r = FS.r_open("$game_config$", "tex_residency.ltx");
+                if (!r)
+                        return;
+                CInifile ini(r);
+                for (int c = 0; c < 3; c++)
+                {
+                        const char* section = c == 0 ? "weather" : c == 1 ? "weapon" : "character";
+                        xr_vector<xr_string>* out = c == 0 ? &s_weather : c == 1 ? &s_weapon : &s_character;
+                        if (!ini.line_exist(section, "folders"))
+                                continue;
+                        LPCSTR line = ini.r_string(section, "folders");
+                        out->clear();
+                        for (int i = 0, n = _GetItemCount(line); i < n; i++)
+                        {
+                                string64 item;
+                                _GetItem(line, i, item, ',');
+                                xr_string folder = item;
+                                while (!folder.empty() && (folder.back() == ' ' || folder.back() == '\t'))
+                                        folder.pop_back();
+                                if (!folder.empty())
+                                        out->push_back(folder);
+                        }
+                }
+                FS.r_close(r);
+                Msg("* [Texture streaming] tex_residency.ltx loaded");
+        }
+
+        bool in_class(LPCSTR name, const xr_vector<xr_string>& folders)
+        {
+                for (const xr_string& f : folders)
+                        if (f.size() <= xr_strlen(name) && !strncmp(name, f.c_str(), f.size()))
+                                return true;
+                return false;
+        }
+}
+
+bool exempt(LPCSTR name)
+{
+        load_classes();
+        string_path n;
+        xr_strcpy(n, sizeof(n), name);
+        strlwr(n);
+        if (in_class(n, s_weather))
+                return ps_r4_tex_res_weather != 0;
+        if (in_class(n, s_weapon))
+                return ps_r4_tex_res_weapon != 0;
+        if (in_class(n, s_character))
+                return ps_r4_tex_res_character != 0;
+        return false;
+}
+
+u64 textures_vram()
+{
+        gpu_memory::totals totals;
+        gpu_memory::get_totals(totals);
+        return totals.textures();
+}
+
+void restore()
+{
+        u32 queued = 0;
+        for (const auto& it : DEV->textures())
+        {
+                CTexture* T = it.second;
+                if (T && T->m_stream == 1)
+                {
+                        T->stream_request();
+                        queued++;
+                }
+        }
+        Msg("* [Texture streaming] tex_stream_restore: %u small textures requested whole again", queued);
+}
+}

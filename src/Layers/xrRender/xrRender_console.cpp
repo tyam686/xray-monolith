@@ -324,6 +324,13 @@ float ps_r4_full_detail_distance_scale = 0.5f; // r4-only
 int ps_r4_cbuffer_skip_unchanged = 1;
 int ps_r4_tex_stream = 1; // on-demand texture streaming (next-ray): world textures small until used
 int ps_r4_tex_stream_keep = 60; // seconds a streamed texture stays whole unused
+// MM-Engine-style texture residency: classes (tex_residency.ltx) stay whole instead of demoting
+int ps_r4_tex_res_weather = 1; // weather-class textures stay whole once streamed
+int ps_r4_tex_res_weapon = 1; // weapon-class textures stay whole once streamed
+int ps_r4_tex_res_character = 0; // character-class textures stay whole once streamed (off: the keep time)
+int ps_r4_tex_res_budget_mb = 0; // 0 off; over this texture VRAM the pressure pass demotes the least recently used
+int ps_r4_tex_res_pressure_batch = 16; // textures demoted in one pressure pass
+int ps_r4_tex_stream_swap_mb = 0; // 0 off; whole-texture MB swapped in per frame at most
 #ifdef USE_DX11
 extern int ps_r4_sky_on_demand; // dxEnvironmentRender.cpp
 #endif
@@ -692,6 +699,18 @@ float r_rain_k = 99.0f;
 
 // Texture streaming's measurement (stat_tex_stream <seconds>): what world textures are drawn at, in the log
 namespace tex_stream { void start_stats(float seconds); }
+
+// tex_stream_restore (MM-style): every streamed texture that went back to its small version is
+// requested whole again (after a pressure pass, or before a screenshot tour)
+namespace tex_residency { void restore(); }
+class CCC_TexStreamRestore : public IConsole_Command
+{
+public:
+        CCC_TexStreamRestore(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+        virtual void Execute(LPCSTR) { tex_residency::restore(); }
+        virtual void Info(TInfo& I) { xr_strcpy(I, "Request every small streamed texture whole again"); }
+        virtual void Save(IWriter*) {}
+};
 class CCC_TexStreamStats : public IConsole_Command
 {
 public:
@@ -1808,9 +1827,17 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r4_cbuffer_skip_unchanged", &ps_r4_cbuffer_skip_unchanged, 0, 1);
 #ifdef USE_DX11
 	CMD1(CCC_TexStreamStats, "stat_tex_stream");
+	CMD1(CCC_TexStreamRestore, "tex_stream_restore");
 	CMD4(CCC_Integer, "r4_sky_on_demand", &ps_r4_sky_on_demand, 0, 1); // read when the weathers are created
 	CMD4(CCC_Integer, "r4_tex_stream", &ps_r4_tex_stream, 0, 1); // read when textures load (next level load)
 	CMD4(CCC_Integer, "r4_tex_stream_keep", &ps_r4_tex_stream_keep, 5, 600); // seconds a streamed texture stays whole unused
+	// MM-style residency: the classes come from tex_residency.ltx (weather/weapon/character folders)
+	CMD4(CCC_Integer, "r4_tex_res_weather", &ps_r4_tex_res_weather, 0, 1); // weather-class textures stay whole
+	CMD4(CCC_Integer, "r4_tex_res_weapon", &ps_r4_tex_res_weapon, 0, 1); // weapon-class textures stay whole
+	CMD4(CCC_Integer, "r4_tex_res_character", &ps_r4_tex_res_character, 0, 1); // character-class textures stay whole
+	CMD4(CCC_Integer, "r4_tex_res_budget_mb", &ps_r4_tex_res_budget_mb, 0, 32768); // texture VRAM budget of the pressure pass
+	CMD4(CCC_Integer, "r4_tex_res_pressure_batch", &ps_r4_tex_res_pressure_batch, 1, 256); // textures demoted in one pressure pass
+	CMD4(CCC_Integer, "r4_tex_stream_swap_mb", &ps_r4_tex_stream_swap_mb, 0, 2048); // whole-texture MB swapped in per frame
 	CMD1(CCC_GpuMemoryStats, "stat_gpu_memory");
 #endif
 	CMD4(CCC_Integer, "r4_post_pingpong", &ps_r4_post_pingpong, 0, 1);

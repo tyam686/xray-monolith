@@ -1,0 +1,21 @@
+; Texture residency classes (MM-Engine style) for the on-demand texture streaming (r4_tex_stream).
+; A texture whose path from gamedata/textures/ begins with one of a section's folders belongs to that
+; class; the first class that matches wins.
+;
+; weather, weapon and character textures stay whole once streamed while their console commands are
+; on (r4_tex_res_weather / r4_tex_res_weapon / r4_tex_res_character, weather and weapon by default):
+; a weather cycle or the weapon drawn at arm's length doesn't fall back to the small version after
+; r4_tex_stream_keep seconds. The remaining textures demote after the keep time and come back whole
+; on their next bind.
+;
+; Folders are comma separated, lower case, with the trailing backslash. Sections missing here fall
+; back to the engine's built-in folders below (leave a section's folders empty to disable a class).
+
+[weather]
+folders = env\, sky\
+
+[weapon]
+folders = wpn\, weapons\, ammo\, addons\
+
+[character]
+folders = act\, npc\, monsters\, stalkers\
