@@ -322,6 +322,11 @@ float ps_r2_tnmp_onoff = .0f; // r2-only
 
 float ps_r4_full_detail_distance_scale = 0.5f; // r4-only
 int ps_r4_cbuffer_skip_unchanged = 1;
+int ps_r4_tex_stream = 1; // on-demand texture streaming (next-ray): world textures small until used
+int ps_r4_tex_stream_keep = 60; // seconds a streamed texture stays whole unused
+#ifdef USE_DX11
+extern int ps_r4_sky_on_demand; // dxEnvironmentRender.cpp
+#endif
 int ps_r4_post_pingpong = 1;
 int ps_r4_sun_cascade_cache = 1;
 int ps_r__mt_details = 1;
@@ -681,6 +686,41 @@ float r_rain_k = 99.0f;
 #include	"../../xrEngine/xr_ioconsole.h"
 #include	"../../xrEngine/xr_ioc_cmd.h"
 #include	"../../xrEngine/shader_bus.h"
+
+#ifdef USE_DX11
+#include "../xrRenderPC_R4/r4_gpu_memory.h"
+
+// Texture streaming's measurement (stat_tex_stream <seconds>): what world textures are drawn at, in the log
+namespace tex_stream { void start_stats(float seconds); }
+class CCC_TexStreamStats : public IConsole_Command
+{
+public:
+        CCC_TexStreamStats(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+        virtual void Execute(LPCSTR args)
+        {
+                const float seconds = float(atof(args));
+                tex_stream::start_stats(seconds > 0.f ? _min(seconds, 120.f) : 10.f);
+        }
+        virtual void Info(TInfo& I) { xr_strcpy(I, "Texture use of the main view's world objects over [seconds, default 10]"); }
+        virtual void Save(IWriter*) {}
+};
+
+// GPU memory by kind of resource, then the largest textures, models and render targets (stat_gpu_memory [count]).
+// stat_memory runs it with 0 for the summary only
+class CCC_GpuMemoryStats : public IConsole_Command
+{
+public:
+        CCC_GpuMemoryStats(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = TRUE; }
+        virtual void Execute(LPCSTR args)
+        {
+                int top_n = 30;
+                if (args && args[0])
+                        top_n = atoi(args);
+                gpu_memory::dump(u32(_max(top_n, 0)));
+        }
+        virtual void Info(TInfo& I) { xr_strcpy(I, "GPU memory by kind, then the largest resources [count, default 30]"); }
+};
+#endif
 
 #if defined(USE_DX10) || defined(USE_DX11)
 #include "../xrRenderDX10/StateManager/dx10SamplerStateCache.h"
@@ -1766,6 +1806,13 @@ void xrRender_initconsole()
 	CMD4(CCC_Integer, "r__3Dfakescope", &scope_3D_fake_enabled, 1, 1); // Redotix99: for 3D Shader Based Scopes
 	svp_console_init();
 	CMD4(CCC_Integer, "r4_cbuffer_skip_unchanged", &ps_r4_cbuffer_skip_unchanged, 0, 1);
+#ifdef USE_DX11
+	CMD1(CCC_TexStreamStats, "stat_tex_stream");
+	CMD4(CCC_Integer, "r4_sky_on_demand", &ps_r4_sky_on_demand, 0, 1); // read when the weathers are created
+	CMD4(CCC_Integer, "r4_tex_stream", &ps_r4_tex_stream, 0, 1); // read when textures load (next level load)
+	CMD4(CCC_Integer, "r4_tex_stream_keep", &ps_r4_tex_stream_keep, 5, 600); // seconds a streamed texture stays whole unused
+	CMD1(CCC_GpuMemoryStats, "stat_gpu_memory");
+#endif
 	CMD4(CCC_Integer, "r4_post_pingpong", &ps_r4_post_pingpong, 0, 1);
 	CMD4(CCC_Integer, "r4_sun_cascade_cache", &ps_r4_sun_cascade_cache, 0, 8);
 	CMD4(CCC_Integer, "r__mt_details", &ps_r__mt_details, 0, 1);

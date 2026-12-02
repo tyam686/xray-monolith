@@ -51,6 +51,9 @@ public:
 
 	DEFINE_MAP_PRED(const char*, SPS*, map_PS, map_PSIt, str_pred);
 	DEFINE_MAP_PRED(const char*, texture_detail, map_TD, map_TDIt, str_pred);
+public:
+	const map_Texture& textures() const { return m_textures; } // stat_tex_stream: what texture memory is in use
+
 private:
 	// data
 	map_Blender m_blenders;

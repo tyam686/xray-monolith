@@ -14,6 +14,7 @@
 #include "svp_camera.h"                         // pip svpCamera + the hud geometry snapshot
 #include "svp_stats.h"                          // pip per-viewport render-stats overlay
 #include "r4_volumetric_froxels.h"
+#include "r4_tex_stream.h"
 #include "r4_native_graphics.h"
 #include "r4_native_lighting.h"
 #include "r4_native_wind.h"
@@ -356,6 +357,8 @@ void CRender::ExtractFrame()
 
 	phase = PHASE_NORMAL;
 
+	tex_stream::frame_begin(); // stat_tex_stream: measure this frame's world draws (decoupled path)
+
 	{
 		extern int ps_r4_parallel_cull;
 		const bool timed = ps_r__svp_stats != 0;
@@ -662,6 +665,8 @@ void CRender::Render()
 
 	//******* Main calc - DEFERRER RENDERER
 	phase = PHASE_NORMAL;
+
+	tex_stream::frame_begin(); // stat_tex_stream: measure this frame's world draws
 	
 	/*if (RImplementation.o.ssfx_core) // SSS23: DEPRECATED
 	{

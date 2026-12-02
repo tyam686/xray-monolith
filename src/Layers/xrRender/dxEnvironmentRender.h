@@ -53,6 +53,9 @@ class dxEnvDescriptorRender : public IEnvDescriptorRender
 public:
 	virtual void OnDeviceCreate(CEnvDescriptor& owner);
 	virtual void OnDeviceDestroy();
+#ifdef USE_DX11
+	void residency(u32 now);
+#endif
 
 	virtual void Copy(IEnvDescriptorRender& _in);
 private:
