@@ -145,6 +145,7 @@ jobs:
           files: |
             xray-gc64-vram_*.zip
           tag_name: "${{ steps.ver.outputs.tag }}"
+          target_commitish: "${{ github.sha }}"
           name: "${{ steps.ver.outputs.title }}"
           prerelease: ${{ steps.ver.outputs.prerelease == 'true' }}
           body: |
