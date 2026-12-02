@@ -149,11 +149,13 @@ jobs:
           name: "${{ steps.ver.outputs.title }}"
           prerelease: ${{ steps.ver.outputs.prerelease == 'true' }}
           body: |
-            X-Ray Monolith: Next Gen v1.0.0-beta.5 (CnRJay/xray-monolith-gc64) with neXt-Ray's on-demand texture streaming and VRAM optimisations on the `xray-gc64-vram` branch.
+            X-Ray Monolith: Next Gen v1.0.0-beta.6 base (beta.5 + the feat/render-thread-decouple fixes: RT/pip/taa/audio/luajit/VFS) with neXt-Ray's texture streaming, MM-Engine-style texture residency, and neXt-Ray's loading optimizations on the `xray-gc64-vram` branch.
 
             - On-demand texture streaming (r4_tex_stream, on by default): world textures load small with the level and stream in whole on first use, unused ones return to the small version after r4_tex_stream_keep seconds (default 60)
+            - MM-Engine-style texture residency: weather/weapon/character classes stay whole once streamed (r4_tex_res_weather/r4_tex_res_weapon/r4_tex_res_character, folders in gamedata/configs/tex_residency.ltx), a texture VRAM budget with pressure demotion (r4_tex_res_budget_mb), a per-frame swap cap (r4_tex_stream_swap_mb), and tex_stream_restore
             - Weather sky textures on demand (r4_sky_on_demand, on by default)
             - texture_lod DDS mip skipping that actually applies (D3DX11 ignored it), scope reticles kept at full detail
+            - neXt-Ray loading optimizations: ini texts parsed from memory, space-restriction border skipping, XML child index, script chunk cache (bytecode cache by file stamp), fade_transitions (level changes behind a black screen, no loading screen), stat_startup, level-load profiler events
             - GPU memory accounting (stat_gpu_memory) and texture use measurement (stat_tex_stream)
             - Texture streaming crash fixes: the file list lookup lock and texture map snapshot (already in this base)
 
